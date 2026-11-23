@@ -139,6 +139,23 @@ button { cursor: pointer; }
 .btn.ghost { border-color: transparent; background: transparent; }
 .btn.ghost:hover { background: var(--bg-hover); }
 
+.leave-top-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 11px;
+  color: var(--teal-dark);
+  border-color: #cfe9e6;
+  background: #f6fcfa;
+}
+.leave-top-btn:hover { background: var(--teal-soft); border-color: #b8e2de; }
+.leave-top-btn.active {
+  background: var(--teal-soft);
+  border-color: #a9ded9;
+  box-shadow: 0 1px 2px rgba(15, 157, 154, 0.15);
+}
+.leave-top-btn svg { flex: 0 0 auto; }
+
 .icon-btn {
   width: 34px;
   height: 34px;
@@ -878,6 +895,20 @@ select:focus, input:focus, textarea:focus {
   background: linear-gradient(135deg, #eefaf8 0%, #f7fdfc 70%, #ffffff 100%);
   border-bottom-color: #d9efec;
 }
+
+.modal .leave-panel {
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+}
+.modal .leave-panel > .side-panel-head {
+  margin: -20px -20px 0;
+  padding: 16px 20px;
+  border-radius: 12px 12px 0 0;
+}
+.leave-modal-body { padding: 18px 0 0; }
 .leave-panel .side-panel-icon { background: var(--teal-soft); color: var(--teal-dark); }
 .leave-panel .side-panel-count { background: var(--teal-soft); color: var(--teal-dark); }
 
@@ -1610,4 +1641,6 @@ details[open] > summary { margin-bottom: 4px; color: var(--text); }
   .brand-text { display: none; }
   #newApptBtn { padding: 7px 10px; }
   .doctor-select { max-width: 130px; }
+  .leave-top-btn span { display: none; }
+  .leave-top-btn { padding: 7px 9px; }
 }

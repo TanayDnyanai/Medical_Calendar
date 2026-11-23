@@ -50,6 +50,7 @@ const state = {
 };
 
 let toastTimer = null;
+let leaveModalOpen = false;
 
 const canEdit = () => state.role === "receptionist" || state.role === "admin";
 
@@ -344,10 +345,36 @@ function leaveRowHtml(leave) {
     </div>`;
 }
 
-function doctorLeavePanelHtml() {
+function upcomingLeaves() {
+  const today = state.meta.today;
+  return (state.myLeaves || []).filter((leave) => leave.date >= today);
+}
+
+function leaveIds(prefix = "") {
+  return prefix
+    ? {
+        date: `${prefix}LeaveDate`,
+        reason: `${prefix}LeaveReason`,
+        apply: `${prefix}ApplyLeaveBtn`,
+      }
+    : { date: "leaveDate", reason: "leaveReason", apply: "applyLeaveBtn" };
+}
+
+function leaveFormHtml(prefix = "") {
   const today = state.meta.today;
   const selected = state.date && state.date >= today ? state.date : today;
-  const leaves = (state.myLeaves || []).filter((leave) => leave.date >= today);
+  const ids = leaveIds(prefix);
+  return `<div class="leave-form">
+      <label class="field-label" for="${ids.date}">Leave date</label>
+      <input type="date" id="${ids.date}" min="${today}" value="${selected}">
+      <label class="field-label" for="${ids.reason}">Reason</label>
+      <input id="${ids.reason}" placeholder="e.g. Family function" maxlength="120">
+      <button class="btn leave-apply-btn" id="${ids.apply}">Apply for leave</button>
+      <p class="leave-note">This day will be blocked for new appointments.</p>
+    </div>`;
+}
+
+function leaveListHtml(leaves) {
   const items = leaves.length
     ? leaves.map(leaveRowHtml).join("")
     : `<div class="side-empty">
@@ -363,41 +390,69 @@ function doctorLeavePanelHtml() {
         <span>Confirmed leave will appear here.</span>
       </div>`;
 
-  return `<div class="panel side-panel leave-panel">
-      <div class="side-panel-head">
-        <span class="side-panel-icon" aria-hidden="true">
-          <svg viewBox="0 0 24 24" width="18" height="18" fill="none"
-               stroke="currentColor" stroke-width="1.8" stroke-linecap="round"
-               stroke-linejoin="round">
-            <rect x="3" y="5" width="18" height="16" rx="2"/>
-            <path d="M16 3v4M8 3v4M3 11h18"/>
-            <path d="M9 16l2 2 4-4"/>
-          </svg>
-        </span>
-        <div class="side-panel-heading">
-          <h3 class="side-panel-title">My leave</h3>
-          <p class="side-panel-sub">Plan a day off</p>
-        </div>
-        ${leaves.length ? `<span class="side-panel-count">${leaves.length}</span>` : ""}
+  return `<div class="leave-list">
+      <div class="leave-list-head">
+        <span>Upcoming</span>
+        ${leaves.length ? `<span class="leave-count">${leaves.length}</span>` : ""}
       </div>
+      ${items}
+    </div>`;
+}
+
+function leaveHeaderHtml(count, subtitle = "Plan a day off") {
+  return `<div class="side-panel-head">
+      <span class="side-panel-icon" aria-hidden="true">
+        <svg viewBox="0 0 24 24" width="18" height="18" fill="none"
+             stroke="currentColor" stroke-width="1.8" stroke-linecap="round"
+             stroke-linejoin="round">
+          <rect x="3" y="5" width="18" height="16" rx="2"/>
+          <path d="M16 3v4M8 3v4M3 11h18"/>
+          <path d="M9 16l2 2 4-4"/>
+        </svg>
+      </span>
+      <div class="side-panel-heading">
+        <h3 class="side-panel-title">My leave</h3>
+        <p class="side-panel-sub">${subtitle}</p>
+      </div>
+      ${count ? `<span class="side-panel-count">${count}</span>` : ""}
+    </div>`;
+}
+
+function doctorLeavePanelHtml() {
+  const leaves = upcomingLeaves();
+  return `<div class="panel side-panel leave-panel">
+      ${leaveHeaderHtml(leaves.length)}
       <div class="side-panel-body">
-        <div class="leave-form">
-          <label class="field-label" for="leaveDate">Leave date</label>
-          <input type="date" id="leaveDate" min="${today}" value="${selected}">
-          <label class="field-label" for="leaveReason">Reason</label>
-          <input id="leaveReason" placeholder="e.g. Family function" maxlength="120">
-          <button class="btn leave-apply-btn" id="applyLeaveBtn">Apply for leave</button>
-          <p class="leave-note">This day will be blocked for new appointments.</p>
-        </div>
-        <div class="leave-list">
-          <div class="leave-list-head">
-            <span>Upcoming</span>
-            ${leaves.length ? `<span class="leave-count">${leaves.length}</span>` : ""}
-          </div>
-          ${items}
-        </div>
+        ${leaveFormHtml()}
+        ${leaveListHtml(leaves)}
       </div>
     </div>`;
+}
+
+function renderLeaveModal() {
+  const leaves = upcomingLeaves();
+  const modal = $("modal");
+  modal.innerHTML = `<div class="leave-panel">
+      ${leaveHeaderHtml(leaves.length, "Block a day for appointments")}
+      <div class="side-panel-body leave-modal-body">
+        ${leaveFormHtml("modal")}
+        ${leaveListHtml(leaves)}
+      </div>
+      <div class="modal-actions">
+        <button type="button" class="btn" data-close>Close</button>
+      </div>
+    </div>`;
+  bindLeaveForm("modal", modal);
+  modal.querySelector("[data-close]").addEventListener("click", closeModal);
+}
+
+async function openLeaveModal() {
+  if (state.role !== "doctor") {
+    await setRole("doctor");
+  }
+  leaveModalOpen = true;
+  renderLeaveModal();
+  $("modalBackdrop").hidden = false;
 }
 
 function patientCardHtml() {
@@ -561,11 +616,7 @@ function bindSidebarEvents() {
 
   bindSearchEvents();
 
-  $("applyLeaveBtn")?.addEventListener("click", applyLeave);
-
-  document.querySelectorAll("[data-leave-delete]").forEach((node) => {
-    node.addEventListener("click", () => removeLeave(node.dataset.leaveDelete));
-  });
+  bindLeaveForm();
 
   $("patientLookupBtn")?.addEventListener("click", () => {
     const phone = ($("patientPhone")?.value || "").trim();
@@ -602,9 +653,24 @@ function bindSidebarEvents() {
    Doctor leave
    ============================================================ */
 
-async function applyLeave() {
-  const dateInput = $("leaveDate");
-  const reasonInput = $("leaveReason");
+async function afterLeaveChange() {
+  await refresh();
+  if (leaveModalOpen) renderLeaveModal();
+}
+
+function bindLeaveForm(prefix = "", root = document) {
+  const ids = leaveIds(prefix);
+  root.querySelector(`#${ids.apply}`)?.addEventListener("click", () => applyLeave(prefix));
+
+  root.querySelectorAll("[data-leave-delete]").forEach((node) => {
+    node.addEventListener("click", () => removeLeave(node.dataset.leaveDelete));
+  });
+}
+
+async function applyLeave(prefix = "") {
+  const ids = leaveIds(prefix);
+  const dateInput = $(ids.date);
+  const reasonInput = $(ids.reason);
   const day = dateInput?.value || "";
   const reason = (reasonInput?.value || "").trim();
 
@@ -646,7 +712,7 @@ async function applyLeave() {
     });
     toast("Leave applied", "success");
     if (reasonInput) reasonInput.value = "";
-    await refresh();
+    await afterLeaveChange();
   } catch (error) {
     if (error.code === "leave_conflicts") {
       const count = error.payload?.conflicts ?? 0;
@@ -661,7 +727,7 @@ async function applyLeave() {
           confirm_conflicts: true,
         });
         toast("Leave applied", "success");
-        await refresh();
+        await afterLeaveChange();
       } catch (retryError) {
         toast(retryError.message, "error");
       }
@@ -682,7 +748,7 @@ async function removeLeave(id) {
   try {
     await api.deleteLeave(id);
     toast("Leave cancelled", "success");
-    await refresh();
+    await afterLeaveChange();
   } catch (error) {
     toast(error.message, "error");
   }
@@ -1088,7 +1154,7 @@ function setRole(role, doctorId) {
     state.doctorId = doctorId || null;
   }
   syncControls();
-  refresh();
+  return refresh();
 }
 
 function buildDoctorSelect() {
@@ -1110,6 +1176,12 @@ function syncControls() {
   $("doctorSelect").hidden = state.role !== "doctor";
   if (state.doctorId) $("doctorSelect").value = state.doctorId;
   $("newApptBtn").hidden = !canEdit();
+
+  const leaveBtn = $("topLeaveBtn");
+  leaveBtn.classList.toggle("active", state.role === "doctor");
+  leaveBtn.title = state.role === "doctor"
+    ? "Manage my leave"
+    : "Switch to doctor view to manage leave";
 }
 
 function writeUrl() {
@@ -1132,6 +1204,7 @@ function closePopover() {
 function closeModal() {
   $("modalBackdrop").hidden = true;
   $("modal").innerHTML = "";
+  leaveModalOpen = false;
 }
 
 function toast(message, type = "") {
@@ -1200,6 +1273,7 @@ function bindGlobalEvents() {
   });
 
   $("newApptBtn").addEventListener("click", () => openBooking({ date: state.date }));
+  $("topLeaveBtn").addEventListener("click", () => openLeaveModal());
 
   $("modalBackdrop").addEventListener("click", (event) => {
     if (event.target === $("modalBackdrop")) closeModal();
