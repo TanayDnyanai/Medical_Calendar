@@ -1,0 +1,1328 @@
+// Application shell: state, navigation, sidebar, modals and popovers.
+
+import { api, setAuth } from "./api.js";
+import * as u from "./util.js";
+import { renderMonth } from "./views/month.js";
+import { renderWeek } from "./views/week.js";
+import { renderDay } from "./views/day.js";
+
+const $ = (id) => document.getElementById(id);
+
+const STORAGE = {
+  role: "dnyanai.calendar.role",
+  phone: "dnyanai.patient.phone",
+  doctorSearch: "dnyanai.calendar.doctorSearchHistory",
+};
+
+function loadRecentSearches() {
+  try {
+    const stored = localStorage.getItem(STORAGE.doctorSearch);
+    const parsed = stored ? JSON.parse(stored) : [];
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveRecentSearch(term) {
+  const value = String(term || "").trim();
+  if (!value) return;
+  let history = loadRecentSearches().filter((item) => item !== value);
+  history.unshift(value);
+  history = history.slice(0, 8);
+  localStorage.setItem(STORAGE.doctorSearch, JSON.stringify(history));
+  state.searchHistory = history;
+}
+
+const state = {
+  view: "week",
+  date: null,
+  role: "receptionist",
+  doctorId: null,
+  meta: null,
+  data: null,
+  stats: null,
+  grid: null,
+  searchValue: "",
+  specializationFilter: "All",
+  searchHistory: [],
+};
+
+let toastTimer = null;
+
+const canEdit = () => state.role === "receptionist" || state.role === "admin";
+
+/* ============================================================
+   Bootstrap
+   ============================================================ */
+
+async function init() {
+  try {
+    state.meta = await api.meta();
+  } catch (error) {
+    showFatal(`Could not reach the calendar API: ${error.message}`);
+    return;
+  }
+
+  const params = new URLSearchParams(location.search);
+  const view = params.get("view");
+  state.view = ["month", "week", "day"].includes(view) ? view : "week";
+  state.date = params.get("date") || state.meta.today;
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(state.date)) state.date = state.meta.today;
+  state.embedded = params.get("embed") === "1";
+  if (state.embedded) document.body.classList.add("embed-mode");
+
+  state.searchHistory = loadRecentSearches();
+  state.searchValue = "";
+  state.specializationFilter = "All";
+
+  const role = params.get("role") || localStorage.getItem(STORAGE.role);
+  state.role = state.meta.roles.includes(role) ? role : "receptionist";
+  state.doctorId = params.get("doctor") || null;
+
+  if (state.role === "doctor" && !state.doctorId) {
+    state.doctorId = state.meta.doctors[0]?.id || null;
+  }
+
+  buildDoctorSelect();
+  syncControls();
+  bindGlobalEvents();
+  await refresh();
+}
+
+function showFatal(message) {
+  $("view").innerHTML = `<div class="empty-state">${u.escapeHtml(message)}</div>`;
+}
+
+/* ============================================================
+   Data + rendering
+   ============================================================ */
+
+function rangeFor() {
+  const anchor = u.parseISO(state.date);
+  if (state.view === "month") {
+    const start = u.startOfWeek(u.startOfMonth(anchor));
+    return { from: u.iso(start), to: u.iso(u.addDays(start, 41)) };
+  }
+  if (state.view === "week") {
+    const start = u.startOfWeek(anchor);
+    return { from: u.iso(start), to: u.iso(u.addDays(start, 6)) };
+  }
+  return { from: state.date, to: state.date };
+}
+
+async function refresh() {
+  const { from, to } = rangeFor();
+  const doctorParam = state.doctorId || undefined;
+
+  setAuth({
+    role: state.role,
+    doctorId: state.role === "doctor" ? state.doctorId : null,
+  });
+
+  $("view").innerHTML = `<div class="loading"><div class="spinner"></div></div>`;
+
+  try {
+    const [data, stats] = await Promise.all([
+      api.calendar(from, to, doctorParam ? { doctor_id: doctorParam } : {}),
+      api.stats(from, to, doctorParam),
+    ]);
+    state.data = data;
+    state.stats = stats;
+    state.grid =
+      state.view === "day"
+        ? await api.dayGrid(state.date, doctorParam)
+        : null;
+    writeUrl();
+    render();
+    if (!state.readySent) {
+      state.readySent = true;
+      notifyParent("ready", {
+        role: state.role,
+        view: state.view,
+        date: state.date,
+        today: state.meta.today,
+      });
+    }
+    notifyParent("rendered", {
+      role: state.role,
+      view: state.view,
+      date: state.date,
+      appointments: state.stats?.total_appointments ?? 0,
+    });
+  } catch (error) {
+    showFatal(error.message);
+    toast(error.message, "error");
+  }
+}
+
+function render() {
+  $("rangeLabel").textContent = u.fmtRange(state.view, u.parseISO(state.date));
+  renderStats();
+  renderSidebar();
+  renderView();
+  syncControls();
+}
+
+function renderStats() {
+  const stats = state.stats || {};
+  const items = [];
+
+  items.push(stat(stats.total_appointments ?? 0, "appointments", ""));
+  items.push(stat(stats.doctors ?? 0, (stats.doctors ?? 0) === 1 ? "doctor" : "doctors", ""));
+  items.push(stat(stats.free_slots ?? 0, "free slots", "green"));
+  const occupancy = stats.occupancy ?? 0;
+  const occupancyText =
+    occupancy > 0 && occupancy < 0.005 ? "<1%" : `${Math.round(occupancy * 100)}%`;
+  items.push(stat(occupancyText, "occupancy", "amber"));
+  if (stats.emergency !== undefined) {
+    items.push(stat(stats.emergency, "emergency", "red"));
+  }
+
+  const range = state.view === "day" ? "Selected day" : state.view === "week" ? "This week" : "This month";
+  items.unshift(
+    `<span class="stat" style="background:transparent;border:none;color:#5f6368;font-weight:600">${range}</span>`
+  );
+
+  $("statsStrip").innerHTML = items.join("");
+}
+
+function stat(value, label, dot) {
+  return `<span class="stat"><span class="dot ${dot}"></span><strong>${u.escapeHtml(String(value))}</strong> ${u.escapeHtml(label)}</span>`;
+}
+
+function renderView() {
+  const container = $("view");
+  container.innerHTML = "";
+
+  const ctx = {
+    state,
+    meta: state.meta,
+    data: state.data,
+    stats: state.stats,
+    grid: state.grid,
+    canEdit: canEdit(),
+    isPatient: state.role === "patient",
+    isDoctor: state.role === "doctor",
+    openEvent: openEventPopover,
+    openBooking,
+    goToDay,
+    toast,
+  };
+
+  if (state.view === "month") renderMonth(container, ctx);
+  else if (state.view === "week") renderWeek(container, ctx);
+  else renderDay(container, ctx);
+}
+
+/* ============================================================
+   Sidebar
+   ============================================================ */
+
+function renderSidebar() {
+  const parts = [miniMonthHtml(), doctorListHtml()];
+  if (state.role === "patient") parts.push(patientCardHtml());
+  if (state.role === "admin") {
+    parts.push(doctorAdminHtml());
+    parts.push(holidayPanelHtml());
+  }
+  $("sidebar").innerHTML = parts.join("");
+  bindSidebarEvents();
+}
+
+function miniMonthHtml() {
+  const anchor = u.parseISO(state.date);
+  const dates = u.monthGridDates(anchor);
+  const counts = new Map(
+    (state.data?.days || []).map((day) => [day.date, day.counts?.total ?? 0])
+  );
+
+  const cells = dates
+    .map((date) => {
+      const value = u.iso(date);
+      const classes = ["mini-day"];
+      if (date.getMonth() !== anchor.getMonth()) classes.push("out");
+      if (value === state.meta.today) classes.push("today");
+      if (value === state.date) classes.push("selected");
+      if ((counts.get(value) || 0) > 0) classes.push("has-events");
+      return `<button class="${classes.join(" ")}" data-date="${value}">${date.getDate()}</button>`;
+    })
+    .join("");
+
+  return `<div>
+      <div class="mini-month-head">
+        <span>${u.MONTHS[anchor.getMonth()]} ${anchor.getFullYear()}</span>
+        <div>
+          <button class="icon-btn" data-mini-nav="-1" aria-label="Previous month">‹</button>
+          <button class="icon-btn" data-mini-nav="1" aria-label="Next month">›</button>
+        </div>
+      </div>
+      <div class="mini-grid">
+        ${u.WEEKDAYS_SHORT.map((name) => `<div class="dow">${name[0]}</div>`).join("")}
+        ${cells}
+      </div>
+    </div>`;
+}
+
+function searchContainerHtml() {
+  const filterActive =
+    state.specializationFilter && state.specializationFilter !== "All";
+  return `<div class="sidebar-search-container">
+      <div class="search-row">
+        <input type="text" id="doctorSearch" class="doctor-search-input"
+               placeholder="Search name or specialization"
+               autocomplete="off"
+               value="${u.escapeHtml(state.searchValue)}">
+        <button id="specializationFilterBtn" type="button"
+                class="filter-btn ${filterActive ? "active" : ""}"
+                title="Filter by specialization"
+                aria-label="Filter by specialization">
+          <svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true" focusable="false">
+            <path d="M3 5h18l-7 8v6l-4 2v-8L3 5z" fill="none"
+                  stroke="currentColor" stroke-width="2" stroke-linejoin="round"/>
+          </svg>
+        </button>
+      </div>
+      <div class="doctor-search-dropdown" id="doctorSearchDropdown" hidden></div>
+      <div class="specialization-menu" id="specializationMenu" hidden></div>
+    </div>`;
+}
+
+function perDoctorMap() {
+  return new Map(
+    (state.stats?.per_doctor || []).map((item) => [item.doctor_id, item])
+  );
+}
+
+function allDoctorsRowHtml() {
+  return `<button class="doctor-row ${state.doctorId ? "" : "active"}" data-doctor-filter="">
+      <span class="swatch" style="background:#dadce0"></span>
+      <span class="doc-name">All doctors</span>
+      <span class="doc-count">${state.stats?.total_appointments ?? 0}</span>
+    </button>`;
+}
+
+function doctorRowHtml(doctor, perDoctor) {
+  const isActive = state.doctorId === doctor.id;
+  const perItem = perDoctor.get(doctor.id);
+  const count = perItem ? `${perItem.booked}/${perItem.scheduled}` : "";
+  return `<button class="doctor-row ${isActive ? "active" : ""}" data-doctor-filter="${doctor.id}">
+      <span class="swatch" style="background:${doctor.color}"></span>
+      <span class="doc-name" title="${u.escapeHtml(doctor.full_name)}">${u.escapeHtml(doctor.full_name)}</span>
+      <span class="doc-count">${count}</span>
+    </button>`;
+}
+
+function emptySearchHtml() {
+  const q = state.searchValue
+    ? `“${u.escapeHtml(state.searchValue)}”`
+    : "the current filter";
+  return `<div class="empty-note">No doctors match ${q}.</div>`;
+}
+
+function doctorListHtml() {
+  const showSearch = state.role === "receptionist" || state.role === "admin";
+  const perDoctor = perDoctorMap();
+  const doctors = filteredDoctors();
+  const rows = [];
+
+  if (state.role !== "doctor") rows.push(allDoctorsRowHtml());
+  rows.push(...doctors.map((doctor) => doctorRowHtml(doctor, perDoctor)));
+  if (!doctors.length) rows.push(emptySearchHtml());
+
+  return `<div class="doctor-panel">
+      <h3 class="section-title">Doctors</h3>
+      ${showSearch ? searchContainerHtml() : ""}
+      <div class="doctor-list" id="doctorListBody">${rows.join("")}</div>
+    </div>`;
+}
+
+function renderDoctorList() {
+  const body = $("doctorListBody");
+  if (!body) return;
+  const perDoctor = perDoctorMap();
+  const doctors = filteredDoctors();
+  const rows = [];
+  if (state.role !== "doctor") rows.push(allDoctorsRowHtml());
+  rows.push(...doctors.map((doctor) => doctorRowHtml(doctor, perDoctor)));
+  if (!doctors.length) rows.push(emptySearchHtml());
+  body.innerHTML = rows.join("");
+  bindDoctorRows();
+  renderSearchDropdown();
+}
+
+function bindDoctorRows() {
+  document.querySelectorAll("[data-doctor-filter]").forEach((node) => {
+    node.addEventListener("click", () => {
+      if (state.role === "doctor") return;
+      state.doctorId = node.dataset.doctorFilter || null;
+      closeSearchDropdown();
+      refresh();
+    });
+  });
+}
+
+function patientCardHtml() {
+  const phone = localStorage.getItem(STORAGE.phone) || "";
+  return `<div class="panel">
+      <h3 class="section-title">My appointments</h3>
+      <div class="inline-form">
+        <input id="patientPhone" inputmode="numeric" placeholder="10-digit phone number"
+               value="${u.escapeHtml(phone)}">
+        <button class="btn" id="patientLookupBtn">Show my appointments</button>
+      </div>
+      <div id="patientResults"></div>
+    </div>`;
+}
+
+function doctorAdminHtml() {
+  const rows = state.meta.doctors
+    .map(
+      (doctor) => `<div class="holiday-item">
+        <span class="swatch" style="background:${doctor.color};width:9px;height:9px;border-radius:3px;flex:0 0 auto"></span>
+        <span class="h-name" title="${u.escapeHtml(doctor.full_name)}">${u.escapeHtml(doctor.full_name)}</span>
+        <button data-doctor-delete="${doctor.id}" title="Remove doctor">✕</button>
+      </div>`
+    )
+    .join("");
+
+  return `<div class="panel">
+      <h3 class="section-title">Doctors (${state.meta.doctors.length})</h3>
+      <details>
+        <summary class="empty-note" style="cursor:pointer">Manage list</summary>
+        ${rows}
+      </details>
+      <div class="inline-form">
+        <input id="doctorName" placeholder="Dr. Full Name" maxlength="120">
+        <input id="doctorSpecialty" placeholder="Specialization" maxlength="120">
+        <select id="doctorDays">
+          <option>Monday to Saturday</option>
+          <option>Monday to Friday</option>
+          <option>Monday, Wednesday, Friday</option>
+          <option>Tuesday, Thursday, Saturday</option>
+        </select>
+        <button class="btn" id="addDoctorBtn">Add doctor</button>
+      </div>
+    </div>`;
+}
+
+function holidayPanelHtml() {
+  const holidays = state.data?.holidays || [];
+  const items = holidays.length
+    ? holidays
+        .map(
+          (holiday) => `<div class="holiday-item">
+            <span class="h-date">${holiday.date.slice(5)}</span>
+            <span class="h-name" title="${u.escapeHtml(holiday.name)}">${u.escapeHtml(holiday.name)}</span>
+            <button data-holiday-delete="${holiday.id}" title="Remove">✕</button>
+          </div>`
+        )
+        .join("")
+    : `<div class="empty-note">No holidays in this range.</div>`;
+
+  return `<div class="panel">
+      <h3 class="section-title">Holidays &amp; closures</h3>
+      ${items}
+      <div class="inline-form">
+        <input type="date" id="holidayDate" value="${state.date}">
+        <input id="holidayName" placeholder="Closure name" maxlength="120">
+        <button class="btn" id="addHolidayBtn">Add closure</button>
+      </div>
+    </div>`;
+}
+
+function bindSidebarEvents() {
+  document.querySelectorAll(".mini-day").forEach((node) => {
+    node.addEventListener("click", () => {
+      state.date = node.dataset.date;
+      refresh();
+    });
+  });
+
+  document.querySelectorAll("[data-mini-nav]").forEach((node) => {
+    node.addEventListener("click", () => {
+      const anchor = u.parseISO(state.date);
+      const shifted = new Date(
+        anchor.getFullYear(),
+        anchor.getMonth() + Number(node.dataset.miniNav),
+        1
+      );
+      state.date = u.iso(shifted);
+      refresh();
+    });
+  });
+
+  bindDoctorRows();
+  bindSearchEvents();
+
+  $("patientLookupBtn")?.addEventListener("click", () => {
+    const phone = ($("patientPhone")?.value || "").trim();
+    if (!phone) {
+      toast("Enter a phone number first.", "error");
+      return;
+    }
+    lookupPatient(phone);
+  });
+
+  $("addHolidayBtn")?.addEventListener("click", addHoliday);
+
+  $("addDoctorBtn")?.addEventListener("click", addDoctor);
+
+  document.querySelectorAll("[data-doctor-delete]").forEach((node) => {
+    node.addEventListener("click", () => removeDoctor(node.dataset.doctorDelete));
+  });
+
+  document.querySelectorAll("[data-holiday-delete]").forEach((node) => {
+    node.addEventListener("click", async () => {
+      if (!confirm("Remove this closure?")) return;
+      try {
+        await api.deleteHoliday(node.dataset.holidayDelete);
+        toast("Closure removed", "success");
+        refresh();
+      } catch (error) {
+        toast(error.message, "error");
+      }
+    });
+  });
+}
+
+/* ============================================================
+   Patient lookup
+   ============================================================ */
+
+async function lookupPatient(phone) {
+  const box = $("patientResults");
+  if (!box) return;
+  box.innerHTML = `<div class="empty-note">Loading…</div>`;
+  try {
+    const data = await api.patientAppointments(phone);
+    localStorage.setItem(STORAGE.phone, phone);
+    if (!data.appointments.length) {
+      box.innerHTML = `<div class="empty-note">No appointments found for that number.</div>`;
+      return;
+    }
+    box.innerHTML = data.appointments
+      .map(
+        (appointment) => `<div class="appt-card">
+          <div class="ac-top">
+            <span class="ac-doctor">${u.escapeHtml(appointment.doctor_name)}</span>
+            <span class="badge ${appointment.status.toLowerCase()}">${u.statusLabel(appointment.status)}</span>
+          </div>
+          <span class="ac-when">${appointment.start.slice(0, 10)} · ${u.labelFromHHMM(u.timeHHMM(appointment.start))}</span>
+          ${appointment.reason ? `<span class="ac-when">${u.escapeHtml(appointment.reason)}</span>` : ""}
+        </div>`
+      )
+      .join("");
+  } catch (error) {
+    box.innerHTML = `<div class="empty-note">${u.escapeHtml(error.message)}</div>`;
+  }
+}
+
+/* ============================================================
+   Event popover
+   ============================================================ */
+
+function openEventPopover(event, anchor) {
+  if (state.role === "patient") return;
+
+  const popover = $("popover");
+  const doctor = state.meta.doctors.find((item) => item.id === event.doctor_id);
+  const status = String(event.status || "").toLowerCase();
+
+  const rows = [
+    ["Date", event.start.slice(0, 10)],
+    ["Time", `${u.labelFromHHMM(u.timeHHMM(event.start))} – ${u.labelFromHHMM(u.timeHHMM(event.end))}`],
+    ["Doctor", doctor?.full_name || event.doctor_name],
+    ["Patient", event.patient_name],
+    ["Phone", event.patient_phone],
+    ["Reason", event.reason || "—"],
+    ["Token", event.token_number ? `#${event.token_number}` : "—"],
+    ["Source", event.source || "—"],
+  ]
+    .map(
+      ([key, value]) =>
+        `<div class="pv-row"><span class="k">${key}</span><span class="v">${u.escapeHtml(value)}</span></div>`
+    )
+    .join("");
+
+  const actions = [];
+  if (event.is_active) {
+    if (state.role === "doctor" || canEdit()) {
+      if (!event.arrived) actions.push(`<button class="btn" data-action="check-in">Check in</button>`);
+      if (canEdit()) actions.push(`<button class="btn" data-action="reschedule">Reschedule</button>`);
+      actions.push(`<button class="btn danger" data-action="no-show">No-show</button>`);
+    }
+    if (canEdit()) actions.push(`<button class="btn danger" data-action="cancel">Cancel</button>`);
+  }
+
+  popover.innerHTML = `
+    <button class="popover-close" data-close>✕</button>
+    <h3>${u.escapeHtml(event.patient_name)}</h3>
+    <div class="pv-sub">
+      <span class="badge ${status}">${u.statusLabel(event.status)}</span>
+      ${event.emergency ? `<span class="badge emergency">Emergency</span>` : ""}
+    </div>
+    ${rows}
+    ${actions.length ? `<div class="popover-actions">${actions.join("")}</div>` : ""}`;
+
+  popover.hidden = false;
+  positionPopover(popover, anchor);
+
+  popover.querySelector("[data-close]")?.addEventListener("click", closePopover);
+
+  popover.querySelectorAll("[data-action]").forEach((node) => {
+    node.addEventListener("click", () => handleEventAction(node.dataset.action, event));
+  });
+}
+
+function positionPopover(popover, anchor) {
+  const rect = anchor.getBoundingClientRect();
+  const width = 310;
+  const height = popover.offsetHeight;
+  let left = rect.left;
+  let top = rect.bottom + 8;
+
+  if (left + width > window.innerWidth - 12) left = window.innerWidth - width - 12;
+  if (top + height > window.innerHeight - 12) top = rect.top - height - 8;
+
+  popover.style.left = `${Math.max(12, left)}px`;
+  popover.style.top = `${Math.max(12, top)}px`;
+}
+
+async function handleEventAction(action, event) {
+  try {
+    let changed = null;
+    if (action === "check-in") {
+      changed = await api.checkIn(event.id);
+      toast("Patient checked in", "success");
+    } else if (action === "no-show") {
+      if (!confirm(`Mark ${event.patient_name} as a no-show? The slot will be freed.`)) return;
+      changed = await api.noShow(event.id);
+      toast("Marked as no-show", "success");
+    } else if (action === "cancel") {
+      if (!confirm(`Cancel appointment for ${event.patient_name}?`)) return;
+      changed = await api.cancel(event.id, "Cancelled from calendar");
+      toast("Appointment cancelled", "success");
+    } else if (action === "reschedule") {
+      closePopover();
+      openReschedule(event);
+      return;
+    }
+    closePopover();
+    if (changed) {
+      notifyParent("appointmentChanged", { action, appointment: changed });
+    }
+    refresh();
+  } catch (error) {
+    toast(error.message, "error");
+  }
+}
+
+/* ============================================================
+   Booking + reschedule modals
+   ============================================================ */
+
+function openBooking({ date, time, doctorId } = {}) {
+  if (!canEdit()) return;
+
+  const chosenDoctor = doctorId || state.doctorId || state.meta.doctors[0]?.id;
+  const chosenDate = date || state.date;
+
+  const doctorOptions = state.meta.doctors
+    .map(
+      (doctor) =>
+        `<option value="${doctor.id}">${u.escapeHtml(doctor.full_name)} — ${u.escapeHtml(doctor.specialization)}</option>`
+    )
+    .join("");
+
+  $("modal").innerHTML = `
+    <h2>New appointment</h2>
+    <p class="modal-sub">${u.escapeHtml(state.meta.clinic.name)} · ${u.escapeHtml(chosenDate)}</p>
+    <form id="bookingForm" class="form-grid">
+      <div class="two">
+        <div class="field"><label>Patient name</label>
+          <input name="patient_name" required maxlength="120" autocomplete="off" placeholder="Full name"></div>
+        <div class="field"><label>Phone</label>
+          <input name="patient_phone" required maxlength="20" inputmode="tel" autocomplete="off" placeholder="10-digit number"></div>
+      </div>
+      <div class="two">
+        <div class="field"><label>Doctor</label><select name="doctor_id">${doctorOptions}</select></div>
+        <div class="field"><label>Date</label><input type="date" name="date" value="${chosenDate}" required></div>
+      </div>
+      <div class="field"><label>Time slot</label><select name="time" required><option value="">Loading…</option></select></div>
+      <div class="field"><label>Reason / symptoms</label><textarea name="reason" maxlength="500" placeholder="Optional"></textarea></div>
+      <label class="checkbox"><input type="checkbox" name="emergency"> Emergency / urgent</label>
+      <div id="bookingError" class="modal-error" hidden></div>
+      <div class="modal-actions">
+        <button type="button" class="btn" data-close>Cancel</button>
+        <button type="submit" class="btn primary">Book appointment</button>
+      </div>
+    </form>`;
+
+  $("modalBackdrop").hidden = false;
+  const form = $("bookingForm");
+  form.elements.doctor_id.value = chosenDoctor;
+
+  const loadSlots = () => fillSlots(form, time);
+  form.elements.doctor_id.addEventListener("change", loadSlots);
+  form.elements.date.addEventListener("change", loadSlots);
+  loadSlots();
+
+  form.querySelector("[data-close]").addEventListener("click", closeModal);
+  form.addEventListener("submit", async (submitEvent) => {
+    submitEvent.preventDefault();
+    const errorBox = $("bookingError");
+    errorBox.hidden = true;
+
+    const payload = {
+      doctor_id: form.elements.doctor_id.value,
+      date: form.elements.date.value,
+      time: form.elements.time.value,
+      patient_name: form.elements.patient_name.value.trim(),
+      patient_phone: form.elements.patient_phone.value.trim(),
+      reason: form.elements.reason.value.trim() || null,
+      emergency: form.elements.emergency.checked,
+    };
+
+    try {
+      const created = await api.createAppointment(payload);
+      closeModal();
+      toast("Appointment booked", "success");
+      notifyParent("appointmentBooked", { appointment: created });
+      refresh();
+    } catch (error) {
+      errorBox.textContent = error.message;
+      errorBox.hidden = false;
+    }
+  });
+}
+
+async function fillSlots(form, preferred) {
+  const select = form.elements.time;
+  const doctorId = form.elements.doctor_id.value;
+  const day = form.elements.date.value;
+  select.innerHTML = `<option value="">Loading…</option>`;
+
+  try {
+    const grid = await api.dayGrid(day, doctorId);
+    const block = grid.doctors[0];
+    const slots = (block?.slots || []).filter((slot) => slot.status === "AVAILABLE");
+
+    if (!slots.length) {
+      select.innerHTML = `<option value="">No free slots on this day</option>`;
+      return;
+    }
+    select.innerHTML = slots
+      .map((slot) => `<option value="${slot.time}">${slot.label}</option>`)
+      .join("");
+    if (preferred && slots.some((slot) => slot.time === preferred)) {
+      select.value = preferred;
+    }
+  } catch (error) {
+    select.innerHTML = `<option value="">Could not load slots</option>`;
+  }
+}
+
+function openReschedule(event) {
+  const doctor = state.meta.doctors.find((item) => item.id === event.doctor_id);
+
+  $("modal").innerHTML = `
+    <h2>Reschedule appointment</h2>
+    <p class="modal-sub">${u.escapeHtml(event.patient_name)} · ${u.escapeHtml(doctor?.full_name || "")}</p>
+    <form id="rescheduleForm" class="form-grid">
+      <div class="field"><label>New date</label>
+        <input type="date" name="date" value="${event.start.slice(0, 10)}" required></div>
+      <div class="field"><label>New time slot</label>
+        <select name="time" required><option value="">Loading…</option></select></div>
+      <div id="rescheduleError" class="modal-error" hidden></div>
+      <div class="modal-actions">
+        <button type="button" class="btn" data-close>Cancel</button>
+        <button type="submit" class="btn primary">Move appointment</button>
+      </div>
+    </form>`;
+
+  $("modalBackdrop").hidden = false;
+  const form = $("rescheduleForm");
+
+  const loadSlots = async () => {
+    const select = form.elements.time;
+    select.innerHTML = `<option value="">Loading…</option>`;
+    try {
+      const grid = await api.dayGrid(form.elements.date.value, event.doctor_id);
+      const block = grid.doctors[0];
+      const slots = (block?.slots || []).filter((slot) => slot.status === "AVAILABLE");
+      select.innerHTML = slots.length
+        ? slots.map((slot) => `<option value="${slot.time}">${slot.label}</option>`).join("")
+        : `<option value="">No free slots on this day</option>`;
+    } catch (error) {
+      select.innerHTML = `<option value="">Could not load slots</option>`;
+    }
+  };
+
+  form.elements.date.addEventListener("change", loadSlots);
+  loadSlots();
+  form.querySelector("[data-close]").addEventListener("click", closeModal);
+
+  form.addEventListener("submit", async (submitEvent) => {
+    submitEvent.preventDefault();
+    const errorBox = $("rescheduleError");
+    errorBox.hidden = true;
+    try {
+      const moved = await api.reschedule(event.id, {
+        date: form.elements.date.value,
+        time: form.elements.time.value,
+      });
+      closeModal();
+      toast("Appointment moved", "success");
+      notifyParent("appointmentChanged", {
+        action: "rescheduled",
+        appointment: moved,
+      });
+      refresh();
+    } catch (error) {
+      errorBox.textContent = error.message;
+      errorBox.hidden = false;
+    }
+  });
+}
+
+/* ============================================================
+   Holidays + doctors (admin)
+   ============================================================ */
+
+async function addDoctor() {
+  const fullName = ($("doctorName")?.value || "").trim();
+  const specialization = ($("doctorSpecialty")?.value || "").trim();
+  const availableDays = $("doctorDays")?.value || "Monday to Saturday";
+
+  if (!fullName || !specialization) {
+    toast("Enter the doctor's name and specialization.", "error");
+    return;
+  }
+
+  try {
+    await api.createDoctor({
+      full_name: fullName,
+      specialization,
+      available_days: availableDays,
+    });
+    state.meta = await api.meta();
+    buildDoctorSelect();
+    toast("Doctor added", "success");
+    refresh();
+  } catch (error) {
+    toast(error.message, "error");
+  }
+}
+
+async function removeDoctor(doctorId) {
+  const doctor = state.meta.doctors.find((item) => item.id === doctorId);
+  if (!confirm(`Remove ${doctor?.full_name || doctorId} from the calendar?`)) return;
+
+  try {
+    await api.deleteDoctor(doctorId);
+    if (state.doctorId === doctorId) state.doctorId = null;
+    state.meta = await api.meta();
+    buildDoctorSelect();
+    toast("Doctor removed", "success");
+    refresh();
+  } catch (error) {
+    toast(error.message, "error");
+  }
+}
+
+async function addHoliday() {
+  const day = $("holidayDate")?.value;
+  const name = $("holidayName")?.value.trim();
+  if (!day || !name) {
+    toast("Enter a date and a name for the closure.", "error");
+    return;
+  }
+  try {
+    await api.createHoliday({ date: day, name });
+    toast("Closure added", "success");
+    refresh();
+  } catch (error) {
+    toast(error.message, "error");
+  }
+}
+
+/* ============================================================
+   Navigation + controls
+   ============================================================ */
+
+function navigate(delta) {
+  const anchor = u.parseISO(state.date);
+  if (state.view === "month") {
+    state.date = u.iso(u.addMonths(anchor, delta));
+  } else if (state.view === "week") {
+    state.date = u.iso(u.addDays(anchor, delta * 7));
+  } else {
+    state.date = u.iso(u.addDays(anchor, delta));
+  }
+  refresh();
+}
+
+function goToDay(date) {
+  state.view = "day";
+  state.date = date;
+  refresh();
+}
+
+function setView(view) {
+  state.view = view;
+  refresh();
+}
+
+function setRole(role, doctorId) {
+  state.role = role;
+  localStorage.setItem(STORAGE.role, role);
+
+  if (role === "doctor") {
+    state.doctorId = doctorId || state.doctorId || state.meta.doctors[0]?.id || null;
+  } else if (role === "patient") {
+    state.doctorId = null;
+  } else if (doctorId !== undefined) {
+    state.doctorId = doctorId || null;
+  }
+  syncControls();
+  refresh();
+}
+
+function buildDoctorSelect() {
+  const select = $("doctorSelect");
+  select.innerHTML = state.meta.doctors
+    .map(
+      (doctor) =>
+        `<option value="${doctor.id}">${u.escapeHtml(doctor.full_name)}</option>`
+    )
+    .join("");
+}
+
+function syncControls() {
+  document.querySelectorAll("#viewSwitch button").forEach((node) => {
+    node.classList.toggle("active", node.dataset.view === state.view);
+  });
+
+  $("roleSelect").value = state.role;
+  $("doctorSelect").hidden = state.role !== "doctor";
+  if (state.doctorId) $("doctorSelect").value = state.doctorId;
+  $("newApptBtn").hidden = !canEdit();
+}
+
+function writeUrl() {
+  const params = new URLSearchParams();
+  params.set("view", state.view);
+  params.set("date", state.date);
+  params.set("role", state.role);
+  if (state.doctorId) params.set("doctor", state.doctorId);
+  history.replaceState(null, "", `${location.pathname}?${params.toString()}`);
+}
+
+/* ============================================================
+   Popover / modal / toast plumbing
+   ============================================================ */
+
+function closePopover() {
+  $("popover").hidden = true;
+}
+
+function closeModal() {
+  $("modalBackdrop").hidden = true;
+  $("modal").innerHTML = "";
+}
+
+function toast(message, type = "") {
+  const node = $("toast");
+  node.textContent = message;
+  node.className = `toast ${type} show`.trim();
+  node.hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => {
+    node.classList.remove("show");
+    setTimeout(() => {
+      node.hidden = true;
+    }, 250);
+  }, 3200);
+}
+
+/* ============================================================
+   Embed bridge (iframe -> host page)
+   ============================================================ */
+
+function notifyParent(type, payload = {}) {
+  if (!state.embedded || window.parent === window) return;
+  window.parent.postMessage(
+    { source: "dnyanai-calendar", type, ...payload },
+    "*"
+  );
+}
+
+function bindEmbedBridge() {
+  window.addEventListener("message", (event) => {
+    const data = event.data || {};
+    if (data.source !== "dnyanai-calendar-host") return;
+
+    if (data.type === "navigate" && data.date) {
+      state.date = data.date;
+      if (["month", "week", "day"].includes(data.view)) state.view = data.view;
+      refresh();
+    } else if (data.type === "refresh") {
+      refresh();
+    } else if (
+      data.type === "setRole" &&
+      state.meta.roles.includes(data.role)
+    ) {
+      setRole(data.role, data.doctor);
+    }
+  });
+}
+
+function bindGlobalEvents() {
+  $("todayBtn").addEventListener("click", () => {
+    state.date = state.meta.today;
+    refresh();
+  });
+  $("prevBtn").addEventListener("click", () => navigate(-1));
+  $("nextBtn").addEventListener("click", () => navigate(1));
+
+  document.querySelectorAll("#viewSwitch button").forEach((node) => {
+    node.addEventListener("click", () => setView(node.dataset.view));
+  });
+
+  $("roleSelect").addEventListener("change", (event) => setRole(event.target.value));
+
+  $("doctorSelect").addEventListener("change", (event) => {
+    state.doctorId = event.target.value;
+    refresh();
+  });
+
+  $("newApptBtn").addEventListener("click", () => openBooking({ date: state.date }));
+
+  $("modalBackdrop").addEventListener("click", (event) => {
+    if (event.target === $("modalBackdrop")) closeModal();
+  });
+
+  document.addEventListener("click", (event) => {
+    const popover = $("popover");
+    if (popover.hidden) return;
+    if (popover.contains(event.target)) return;
+    if (event.target.closest(".chip, .event, .res-event")) return;
+    closePopover();
+  });
+
+  document.addEventListener("keydown", (event) => {
+    if (event.key === "Escape") {
+      closePopover();
+      closeModal();
+      return;
+    }
+    if (event.target.matches("input, textarea, select")) return;
+
+    if (event.key === "t") {
+      state.date = state.meta.today;
+      refresh();
+    } else if (event.key === "m") setView("month");
+    else if (event.key === "w") setView("week");
+    else if (event.key === "d") setView("day");
+    else if (event.key === "ArrowLeft") navigate(-1);
+    else if (event.key === "ArrowRight") navigate(1);
+  });
+
+  
+
+  window.addEventListener("resize", closePopover);
+  bindEmbedBridge();
+
+  document.addEventListener("click", (event) => {
+    if (event.target.closest(".sidebar-search-container")) return;
+    closeSearchDropdown();
+    const menu = $("specializationMenu");
+    if (menu) menu.hidden = true;
+  });
+}
+
+/* ============================================================
+   Doctor search + specialization filter
+   ============================================================ */
+
+// Everyday words (symptoms/body parts) mapped to specializations.
+const SPECIALTY_KEYWORDS = {
+  cold: ["general physician"],
+  cough: ["general physician"],
+  fever: ["general physician"],
+  flu: ["general physician"],
+  general: ["general physician"],
+  checkup: ["general physician"],
+  skin: ["dermatologist"],
+  derma: ["dermatologist"],
+  rash: ["dermatologist"],
+  acne: ["dermatologist"],
+  hair: ["dermatologist"],
+  heart: ["cardiologist"],
+  cardio: ["cardiologist"],
+  chest: ["cardiologist"],
+  child: ["pediatrician"],
+  kid: ["pediatrician"],
+  baby: ["pediatrician"],
+  pediatric: ["pediatrician"],
+  eye: ["ophthalmologist"],
+  vision: ["ophthalmologist"],
+  ophthal: ["ophthalmologist"],
+  ear: ["ent specialist"],
+  nose: ["ent specialist"],
+  throat: ["ent specialist"],
+  ent: ["ent specialist"],
+  bone: ["orthopedic"],
+  joint: ["orthopedic"],
+  ortho: ["orthopedic"],
+  fracture: ["orthopedic"],
+  mental: ["psychiatrist"],
+  psych: ["psychiatrist"],
+  anxiety: ["psychiatrist"],
+  depression: ["psychiatrist"],
+  women: ["gynecologist"],
+  gyne: ["gynecologist"],
+  pregnancy: ["gynecologist"],
+  brain: ["neurologist"],
+  neuro: ["neurologist"],
+  headache: ["neurologist"],
+  migraine: ["neurologist"],
+};
+
+function specializationTerms(query) {
+  const q = String(query || "").trim().toLowerCase();
+  if (!q) return [];
+  const terms = [q];
+  const key = Object.keys(SPECIALTY_KEYWORDS).find(
+    (word) => q === word || q.startsWith(word)
+  );
+  if (key) terms.push(...SPECIALTY_KEYWORDS[key]);
+  return terms;
+}
+
+function wordsOf(text) {
+  return String(text || "")
+    .toLowerCase()
+    .split(/[^a-z0-9]+/)
+    .filter(Boolean);
+}
+
+function doctorMatchesQuery(doctor, query) {
+  const q = String(query || "").trim().toLowerCase();
+  if (!q) return true;
+
+  const name = String(doctor.full_name || "").toLowerCase();
+  const bareName = name.replace(/^dr\.?\s*/, "");
+
+  // 1) name: prefix of the full name, or of any name word
+  //    ("ra" -> "Dr. Rajesh", "kulkarni" -> "Dr. Meera Kulkarni")
+  if (name.startsWith(q) || bareName.startsWith(q)) return true;
+  if (!q.includes(" ") && wordsOf(bareName).some((word) => word.startsWith(q))) {
+    return true;
+  }
+
+  // 2) specialization: word-prefix match, plus symptom keywords.
+  //    Word-prefix avoids "ra" matching "geneRAI physician".
+  const spec = String(doctor.specialization || "").toLowerCase();
+  return specializationTerms(q).some((term) => {
+    if (term.includes(" ")) return spec.includes(term);
+    return wordsOf(spec).some((word) => word.startsWith(term));
+  });
+}
+
+function filteredDoctors() {
+  const filter = state.specializationFilter || "All";
+  return state.meta.doctors.filter((doctor) => {
+    if (state.role === "doctor") return doctor.id === state.doctorId;
+    if (!doctorMatchesQuery(doctor, state.searchValue)) return false;
+    if (
+      filter !== "All" &&
+      !doctor.specialization.toLowerCase().includes(filter.toLowerCase())
+    ) {
+      return false;
+    }
+    return true;
+  });
+}
+
+function specializations() {
+  const set = new Set(state.meta.doctors.map((doctor) => doctor.specialization));
+  return ["All", ...Array.from(set).sort()];
+}
+
+function handleDoctorSearch() {
+  const input = $("doctorSearch");
+  if (!input) return;
+  state.searchValue = input.value;
+  renderDoctorList();
+  openSearchDropdown();
+}
+
+function renderSearchDropdown() {
+  const dropdown = $("doctorSearchDropdown");
+  if (!dropdown) return;
+  const query = state.searchValue.trim();
+
+  if (!query) {
+    const recent = loadRecentSearches();
+    if (!recent.length) {
+      dropdown.innerHTML = `<div class="dropdown-empty">No recent searches yet.</div>`;
+      return;
+    }
+    dropdown.innerHTML = `<div class="dropdown-header">
+        <span class="recent-label">Recent</span>
+        <button type="button" class="clear-btn" data-clear-recent>Clear</button>
+      </div>
+      <div class="dropdown-list">
+        ${recent
+          .map(
+            (term) => `<button type="button" class="dropdown-item" data-recent="${u.escapeHtml(term)}">
+              <span class="recent-icon">↺</span>
+              <span class="result-name">${u.escapeHtml(term)}</span>
+            </button>`
+          )
+          .join("")}
+      </div>`;
+    return;
+  }
+
+  const results = filteredDoctors().slice(0, 8);
+  if (!results.length) {
+    dropdown.innerHTML = `<div class="dropdown-empty">No doctors found.</div>`;
+    return;
+  }
+
+  dropdown.innerHTML = `<div class="dropdown-header"><span class="recent-label">Doctors</span></div>
+    <div class="dropdown-list">
+      ${results
+        .map(
+          (doctor) => `<button type="button" class="dropdown-item" data-result="${doctor.id}">
+            <span class="swatch" style="background:${doctor.color}"></span>
+            <span class="result-name">${u.escapeHtml(doctor.full_name)}</span>
+            <span class="result-spec">${u.escapeHtml(doctor.specialization)}</span>
+          </button>`
+        )
+        .join("")}
+    </div>`;
+}
+
+function openSearchDropdown() {
+  const dropdown = $("doctorSearchDropdown");
+  if (!dropdown) return;
+  renderSearchDropdown();
+  dropdown.hidden = false;
+}
+
+function closeSearchDropdown() {
+  const dropdown = $("doctorSearchDropdown");
+  if (dropdown) dropdown.hidden = true;
+}
+
+function selectRecentSearch(term) {
+  state.searchValue = term;
+  const input = $("doctorSearch");
+  if (input) input.value = term;
+  renderDoctorList();
+  closeSearchDropdown();
+}
+
+function clearRecentSearches() {
+  localStorage.removeItem(STORAGE.doctorSearch);
+  state.searchHistory = [];
+  renderSearchDropdown();
+}
+
+function chooseDoctor(doctor) {
+  saveRecentSearch(doctor.full_name);
+  state.doctorId = doctor.id;
+  state.searchValue = "";
+  const input = $("doctorSearch");
+  if (input) input.value = "";
+  closeSearchDropdown();
+  refresh();
+}
+
+function toggleSpecializationFilter() {
+  const menu = $("specializationMenu");
+  if (!menu) return;
+  if (!menu.hidden) {
+    menu.hidden = true;
+    return;
+  }
+  const current = state.specializationFilter || "All";
+  menu.innerHTML = specializations()
+    .map(
+      (spec) =>
+        `<button type="button" class="specialization-option ${
+          spec === current ? "active" : ""
+        }" data-specialization="${u.escapeHtml(spec)}">${u.escapeHtml(spec)}</button>`
+    )
+    .join("");
+  menu.hidden = false;
+  closeSearchDropdown();
+}
+
+function selectSpecialization(value) {
+  state.specializationFilter = value || "All";
+  const menu = $("specializationMenu");
+  if (menu) menu.hidden = true;
+  const btn = $("specializationFilterBtn");
+  if (btn) btn.classList.toggle("active", state.specializationFilter !== "All");
+  renderDoctorList();
+}
+
+function bindSearchEvents() {
+  const input = $("doctorSearch");
+  if (!input) return;
+
+  input.addEventListener("input", handleDoctorSearch);
+  input.addEventListener("focus", openSearchDropdown);
+  input.addEventListener("keydown", (event) => {
+    if (event.key === "Escape") {
+      closeSearchDropdown();
+      return;
+    }
+    if (event.key !== "Enter") return;
+    event.preventDefault();
+    const first = filteredDoctors()[0];
+    if (first) chooseDoctor(first);
+  });
+
+  const dropdown = $("doctorSearchDropdown");
+  if (dropdown) {
+    dropdown.addEventListener("click", (event) => {
+      if (event.target.closest("[data-clear-recent]")) {
+        clearRecentSearches();
+        return;
+      }
+      const recent = event.target.closest("[data-recent]");
+      if (recent) {
+        selectRecentSearch(recent.dataset.recent);
+        return;
+      }
+      const result = event.target.closest("[data-result]");
+      if (result) {
+        const doctor = state.meta.doctors.find(
+          (item) => item.id === result.dataset.result
+        );
+        if (doctor) chooseDoctor(doctor);
+      }
+    });
+  }
+
+  $("specializationFilterBtn")?.addEventListener("click", (event) => {
+    event.stopPropagation();
+    toggleSpecializationFilter();
+  });
+
+  const menu = $("specializationMenu");
+  if (menu) {
+    menu.addEventListener("click", (event) => {
+      const option = event.target.closest("[data-specialization]");
+      if (option) selectSpecialization(option.dataset.specialization);
+    });
+  }
+}
+
+init();
