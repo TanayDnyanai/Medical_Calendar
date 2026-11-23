@@ -1231,6 +1231,27 @@ select:focus, input:focus, textarea:focus {
   gap: 2px;
 }
 .appt-card + .appt-card { margin-top: 6px; }
+.patient-address {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin-bottom: 8px;
+  padding: 8px 9px;
+  border: 1px solid #cfe9e6;
+  border-left: 3px solid var(--teal);
+  border-radius: 6px;
+  background: #f6fcfa;
+  color: var(--text);
+  font-size: 11px;
+  line-height: 1.4;
+}
+.patient-address .pa-label {
+  color: var(--teal-dark);
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.4px;
+  text-transform: uppercase;
+}
 .appt-card .ac-top { display: flex; justify-content: space-between; gap: 6px; }
 .appt-card .ac-doctor { font-weight: 600; color: var(--text-strong); }
 .appt-card .ac-when { color: var(--muted); }
@@ -1355,6 +1376,44 @@ details[open] > summary { margin-bottom: 4px; color: var(--text); }
 .field label { font-size: 11px; font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: 0.4px; }
 .field input, .field select, .field textarea { width: 100%; }
 .field textarea { resize: vertical; min-height: 58px; }
+.req { color: var(--danger); font-weight: 700; margin-left: 1px; }
+.optional {
+  color: var(--muted);
+  font-size: 9px;
+  font-weight: 600;
+  letter-spacing: 0.3px;
+  margin-left: 4px;
+  text-transform: uppercase;
+}
+
+.address-fields {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin: 0;
+  padding: 12px;
+  border: 1px solid var(--line-soft);
+  border-radius: 8px;
+  background: var(--bg-alt);
+}
+.address-fields legend {
+  padding: 0 6px;
+  color: var(--teal-dark);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.4px;
+  text-transform: uppercase;
+}
+.address-fields .field input { background: var(--bg); }
+.address-hint {
+  margin: -4px 0 0;
+  min-height: 14px;
+  color: var(--teal-dark);
+  font-size: 11px;
+  font-weight: 600;
+}
+.address-hint.loading { color: var(--muted); }
+.address-hint.muted { color: var(--muted); font-weight: 500; }
 
 .checkbox { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--text); }
 .checkbox input { width: 15px; height: 15px; accent-color: var(--danger); }

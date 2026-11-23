@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import date as date_type
 
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from .. import config
 from ..datasource.base import DataSource
@@ -17,16 +17,38 @@ from ..services import booking_service
 router = APIRouter(prefix="/api", tags=["appointments"])
 
 
+class AddressInfo(BaseModel):
+    address_line1: str | None = Field(default=None, max_length=120)
+    address_line2: str | None = Field(default=None, max_length=120)
+    city: str | None = Field(default=None, max_length=80)
+    state: str | None = Field(default=None, max_length=80)
+    pincode: str | None = Field(default=None, max_length=10)
+    country: str | None = Field(default=None, max_length=60)
+
+    @field_validator("*")
+    @classmethod
+    def strip_fields(cls, value: str | None) -> str | None:
+        return value.strip() if isinstance(value, str) else value
+
+
 class AppointmentCreate(BaseModel):
     doctor_id: str = Field(min_length=1, max_length=80)
     date: date_type
     time: str = Field(min_length=4, max_length=10)
     patient_name: str = Field(min_length=1, max_length=120)
     patient_phone: str = Field(min_length=6, max_length=20)
+    address: AddressInfo | None = None
     reason: str | None = Field(default=None, max_length=500)
     description: str | None = Field(default=None, max_length=1000)
     referred_by: str | None = Field(default=None, max_length=200)
     emergency: bool = False
+
+    @field_validator("patient_name", "patient_phone")
+    @classmethod
+    def required_text(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("must not be blank")
+        return value.strip()
 
 
 class AppointmentPatch(BaseModel):
@@ -74,7 +96,15 @@ def create_appointment(
     actor: Actor = Depends(get_actor),
     source: DataSource = Depends(get_data_source),
 ) -> dict:
-    require_staff(actor)
+    if actor.role not in ("patient", *config.STAFF_ROLES):
+        raise HTTPException(
+            status_code=403, detail="This role cannot create appointments."
+        )
+    if actor.role == "patient" and not config.ALLOW_PATIENT_BOOKING:
+        raise HTTPException(
+            status_code=403,
+            detail="Patient self-booking is disabled. Please contact reception.",
+        )
     appointment = booking_service.book(
         source,
         role=actor.role,
@@ -84,6 +114,7 @@ def create_appointment(
         start_time=payload.time,
         patient_name=payload.patient_name,
         patient_phone=payload.patient_phone,
+        patient_address=payload.address.model_dump() if payload.address else None,
         reason=payload.reason,
         description=payload.description,
         referred_by=payload.referred_by,

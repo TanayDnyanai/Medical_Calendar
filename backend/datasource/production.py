@@ -28,6 +28,8 @@ from ..domain import (
     Holiday,
     Patient,
     Schedule,
+    address_from_json,
+    address_to_json,
 )
 from .base import DataSource
 from .legacy import parse_available_days
@@ -97,6 +99,7 @@ CREATE TABLE IF NOT EXISTS appointments (
     status           TEXT NOT NULL DEFAULT 'BOOKED',
     emergency        INTEGER NOT NULL DEFAULT 0,
     source           TEXT DEFAULT 'calendar',
+    patient_address  TEXT,
     created_at       TEXT DEFAULT CURRENT_TIMESTAMP
 );
 
@@ -125,6 +128,7 @@ SELECT a.id, a.patient_id, a.doctor_id, a.appointment_date, a.appointment_time,
        a.reason, a.description, a.referred_by, a.token_number, a.status,
        a.emergency, a.source, a.created_at,
        p.name AS patient_name, p.phone AS patient_phone,
+       p.address AS patient_profile_address, a.patient_address,
        u.name AS doctor_name, dp.color AS doctor_color
 FROM appointments a
 JOIN patients p ON p.id = a.patient_id
@@ -164,6 +168,13 @@ class ProductionDataSource(DataSource):
     def _init_schema(self) -> None:
         with self._connect() as conn:
             conn.executescript(SCHEMA)
+            columns = {
+                row["name"] for row in conn.execute("PRAGMA table_info(appointments)")
+            }
+            if "patient_address" not in columns:
+                conn.execute(
+                    "ALTER TABLE appointments ADD COLUMN patient_address TEXT"
+                )
             conn.commit()
 
     def _audit(
@@ -276,6 +287,8 @@ class ProductionDataSource(DataSource):
                 if row["created_at"]
                 else None
             ),
+            patient_address=address_from_json(row["patient_address"])
+            or address_from_json(row["patient_profile_address"]),
         )
 
     def list_events(
@@ -382,19 +395,29 @@ class ProductionDataSource(DataSource):
     # -- writes ------------------------------------------------------------
 
     def _ensure_patient(
-        self, conn: sqlite3.Connection, name: str, phone: str
+        self,
+        conn: sqlite3.Connection,
+        name: str,
+        phone: str,
+        address_json: str | None = None,
     ) -> int:
         row = conn.execute(
-            "SELECT id, name FROM patients WHERE phone = ?", (phone,)
+            "SELECT id, name, address FROM patients WHERE phone = ?", (phone,)
         ).fetchone()
         if row:
+            if address_json:
+                conn.execute(
+                    "UPDATE patients SET address = ? WHERE id = ?",
+                    (address_json, row["id"]),
+                )
             if name and name != row["name"]:
                 conn.execute(
                     "UPDATE patients SET name = ? WHERE id = ?", (name, row["id"])
                 )
             return int(row["id"])
         cursor = conn.execute(
-            "INSERT INTO patients (name, phone) VALUES (?, ?)", (name, phone)
+            "INSERT INTO patients (name, phone, address) VALUES (?, ?, ?)",
+            (name, phone, address_json),
         )
         return int(cursor.lastrowid)
 
@@ -421,6 +444,7 @@ class ProductionDataSource(DataSource):
         referred_by: str | None,
         emergency: bool,
         source: str,
+        address_json: str | None = None,
     ) -> int:
         token = self._next_token(conn, doctor_id, day)
         try:
@@ -429,8 +453,8 @@ class ProductionDataSource(DataSource):
                 INSERT INTO appointments
                     (patient_id, doctor_id, appointment_date, appointment_time,
                      reason, description, referred_by, token_number, status,
-                     emergency, source)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'BOOKED', ?, ?)
+                     emergency, source, patient_address)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'BOOKED', ?, ?, ?)
                 """,
                 (
                     patient_id,
@@ -443,6 +467,7 @@ class ProductionDataSource(DataSource):
                     token,
                     1 if emergency else 0,
                     source,
+                    address_json,
                 ),
             )
         except sqlite3.IntegrityError as exc:
@@ -459,6 +484,7 @@ class ProductionDataSource(DataSource):
         doctor_id: str,
         day: date,
         start_time: str,
+        patient_address: dict[str, str] | None = None,
         reason: str | None = None,
         description: str | None = None,
         referred_by: str | None = None,
@@ -466,15 +492,19 @@ class ProductionDataSource(DataSource):
         source: str = "calendar",
         actor: str = "receptionist",
     ) -> Appointment:
+        address_json = address_to_json(patient_address)
         with self._connect() as conn:
             conn.execute("BEGIN IMMEDIATE")
-            patient_id = self._ensure_patient(conn, patient_name, patient_phone)
+            patient_id = self._ensure_patient(
+                conn, patient_name, patient_phone, address_json
+            )
             appointment_id = self._insert_appointment(
                 conn,
                 patient_id=patient_id,
                 doctor_id=int(doctor_id),
                 day=day,
                 start_time=start_time,
+                address_json=address_json,
                 reason=reason,
                 description=description,
                 referred_by=referred_by,
@@ -629,6 +659,7 @@ class ProductionDataSource(DataSource):
                 if row["date_of_birth"]
                 else None
             ),
+            address=address_from_json(row["address"]),
         )
 
     def list_patient_appointments(self, phone: str) -> list[Appointment]:

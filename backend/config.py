@@ -81,7 +81,7 @@ CLINIC_TIMEZONE_LABEL = "Asia/Kolkata"
 
 # --- Feature flags -------------------------------------------------------
 
-ALLOW_PATIENT_BOOKING = _bool(os.getenv("ALLOW_PATIENT_BOOKING"), False)
+ALLOW_PATIENT_BOOKING = _bool(os.getenv("ALLOW_PATIENT_BOOKING"), True)
 ALLOW_DOCTOR_STATUS_UPDATES = _bool(os.getenv("ALLOW_DOCTOR_STATUS_UPDATES"), True)
 
 # --- Server --------------------------------------------------------------

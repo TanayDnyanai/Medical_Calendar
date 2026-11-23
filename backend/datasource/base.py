@@ -57,6 +57,7 @@ class DataSource(ABC):
         doctor_id: str,
         day: date,
         start_time: str,
+        patient_address: dict[str, str] | None = None,
         reason: str | None = None,
         description: str | None = None,
         referred_by: str | None = None,

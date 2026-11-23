@@ -83,6 +83,15 @@ export const api = {
   patientAppointments: (phone) =>
     request(`/api/patients/${encodeURIComponent(phone)}/appointments`),
 
+  lookupPatient: async (phone) => {
+    try {
+      return await request(`/api/patients/lookup${qs({ phone })}`);
+    } catch (error) {
+      if (error.status === 404) return null;
+      throw error;
+    }
+  },
+
   createHoliday: (body) => request("/api/holidays", { method: "POST", body }),
 
   holidays: (start, end) =>

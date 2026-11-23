@@ -27,6 +27,8 @@ from ..domain import (
     Holiday,
     Patient,
     Schedule,
+    address_from_json,
+    address_to_json,
 )
 from .base import DataSource
 
@@ -67,7 +69,14 @@ CREATE TABLE IF NOT EXISTS cal_appointment_extra (
     description    TEXT,
     referred_by    TEXT,
     source         TEXT DEFAULT 'calendar',
-    created_by     TEXT
+    created_by     TEXT,
+    address_json   TEXT
+);
+
+CREATE TABLE IF NOT EXISTS cal_patient_addresses (
+    phone         TEXT PRIMARY KEY,
+    address_json  TEXT NOT NULL,
+    updated_at    TEXT DEFAULT CURRENT_TIMESTAMP
 );
 
 CREATE TABLE IF NOT EXISTS cal_holidays (
@@ -229,6 +238,15 @@ class LegacyDataSource(DataSource):
     def _ensure_calendar_tables(self) -> None:
         with self._connect() as conn:
             conn.executescript(_CALENDAR_SCHEMA)
+            columns = {
+                row["name"]
+                for row in conn.execute("PRAGMA table_info(cal_appointment_extra)")
+            }
+            if "address_json" not in columns:
+                conn.execute(
+                    "ALTER TABLE cal_appointment_extra ADD COLUMN address_json TEXT"
+                )
+            conn.commit()
 
     def _seed_doctor_map(self) -> None:
         with self._connect() as conn:
@@ -365,7 +383,8 @@ class LegacyDataSource(DataSource):
             SELECT a.id, a.patient_name, a.patient_phone, a.doctor_name,
                    a.date, a.time_slot, a.status, a.is_emergency, a.arrived,
                    a.notification_status, a.created_at,
-                   x.reason, x.description, x.referred_by, x.source
+                   x.reason, x.description, x.referred_by, x.source,
+                   x.address_json
             FROM appointments a
             LEFT JOIN cal_appointment_extra x ON x.appointment_id = a.id
         """
@@ -401,6 +420,7 @@ class LegacyDataSource(DataSource):
             referred_by=row["referred_by"],
             source=row["source"] or "voice",
             created_at=_parse_datetime(row["created_at"]),
+            patient_address=address_from_json(row["address_json"]),
         )
 
     @staticmethod
@@ -450,7 +470,8 @@ class LegacyDataSource(DataSource):
                 SELECT a.id, a.patient_name, a.patient_phone, a.doctor_name,
                        a.date, a.time_slot, a.status, a.is_emergency, a.arrived,
                        a.notification_status, a.created_at,
-                       x.reason, x.description, x.referred_by, x.source
+                       x.reason, x.description, x.referred_by, x.source,
+                       x.address_json
                 FROM appointments a
                 LEFT JOIN cal_appointment_extra x ON x.appointment_id = a.id
                 WHERE a.id = ?
@@ -555,21 +576,52 @@ class LegacyDataSource(DataSource):
         referred_by: str | None,
         source: str,
         actor: str,
+        patient_address: dict[str, str] | None = None,
     ) -> None:
+        address_json = address_to_json(patient_address)
         with self._connect() as conn:
             conn.execute(
                 """
                 INSERT INTO cal_appointment_extra
-                    (appointment_id, reason, description, referred_by, source, created_by)
-                VALUES (?, ?, ?, ?, ?, ?)
+                    (appointment_id, reason, description, referred_by, source,
+                     created_by, address_json)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(appointment_id) DO UPDATE SET
                     reason = COALESCE(excluded.reason, reason),
                     description = COALESCE(excluded.description, description),
                     referred_by = COALESCE(excluded.referred_by, referred_by),
                     source = excluded.source,
-                    created_by = excluded.created_by
+                    created_by = excluded.created_by,
+                    address_json = COALESCE(excluded.address_json, address_json)
                 """,
-                (appointment_id, reason, description, referred_by, source, actor),
+                (
+                    appointment_id,
+                    reason,
+                    description,
+                    referred_by,
+                    source,
+                    actor,
+                    address_json,
+                ),
+            )
+            conn.commit()
+
+    def _save_patient_address(
+        self, phone: str, address: dict[str, str] | None
+    ) -> None:
+        address_json = address_to_json(address)
+        if not address_json:
+            return
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO cal_patient_addresses (phone, address_json, updated_at)
+                VALUES (?, ?, CURRENT_TIMESTAMP)
+                ON CONFLICT(phone) DO UPDATE SET
+                    address_json = excluded.address_json,
+                    updated_at = CURRENT_TIMESTAMP
+                """,
+                (str(phone).strip(), address_json),
             )
             conn.commit()
 
@@ -597,6 +649,7 @@ class LegacyDataSource(DataSource):
         doctor_id: str,
         day: date,
         start_time: str,
+        patient_address: dict[str, str] | None = None,
         reason: str | None = None,
         description: str | None = None,
         referred_by: str | None = None,
@@ -633,7 +686,9 @@ class LegacyDataSource(DataSource):
             referred_by=referred_by,
             source=source,
             actor=actor,
+            patient_address=patient_address,
         )
+        self._save_patient_address(patient_phone, patient_address)
         self._audit(
             actor,
             "appointment.create",
@@ -768,12 +823,27 @@ class LegacyDataSource(DataSource):
                     "WHERE patient_phone = ? ORDER BY id DESC LIMIT 1",
                     (clean,),
                 ).fetchone()
+            address_row = conn.execute(
+                "SELECT address_json FROM cal_patient_addresses WHERE phone = ?",
+                (clean,),
+            ).fetchone()
+            if not address_row:
+                address_row = conn.execute(
+                    "SELECT x.address_json FROM appointments a "
+                    "LEFT JOIN cal_appointment_extra x ON x.appointment_id = a.id "
+                    "WHERE a.patient_phone = ? AND x.address_json IS NOT NULL "
+                    "ORDER BY a.id DESC LIMIT 1",
+                    (clean,),
+                ).fetchone()
         if not row:
             return None
         return Patient(
             id=patient_id_for_phone(row["patient_phone"]),
             name=row["patient_name"],
             phone=row["patient_phone"],
+            address=address_from_json(address_row["address_json"])
+            if address_row
+            else None,
         )
 
     def list_patient_appointments(self, phone: str) -> list[Appointment]:
@@ -786,7 +856,8 @@ class LegacyDataSource(DataSource):
                 SELECT a.id, a.patient_name, a.patient_phone, a.doctor_name,
                        a.date, a.time_slot, a.status, a.is_emergency, a.arrived,
                        a.notification_status, a.created_at,
-                       x.reason, x.description, x.referred_by, x.source
+                       x.reason, x.description, x.referred_by, x.source,
+                       x.address_json
                 FROM appointments a
                 LEFT JOIN cal_appointment_extra x ON x.appointment_id = a.id
                 WHERE a.patient_phone = ?

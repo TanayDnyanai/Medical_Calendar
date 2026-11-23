@@ -204,7 +204,7 @@ export function renderWeek(root, ctx) {
 
   root.querySelectorAll(".slot-hit").forEach((node) => {
     node.addEventListener("click", () => {
-      if (!ctx.canEdit) return;
+      if (!ctx.canBook) return;
       ctx.openBooking({ date: node.dataset.date, time: node.dataset.time });
     });
   });

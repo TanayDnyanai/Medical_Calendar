@@ -7,10 +7,48 @@ into the API or the UI.
 
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass, field
 from datetime import date, datetime, time, timedelta
 from decimal import Decimal
 from enum import Enum
+
+
+ADDRESS_FIELDS = (
+    "address_line1",
+    "address_line2",
+    "city",
+    "state",
+    "pincode",
+    "country",
+)
+
+
+def normalize_address(value: object) -> dict[str, str] | None:
+    """Return a trimmed address dict, or None when every field is blank."""
+    if value is None:
+        return None
+    raw = dict(value) if isinstance(value, dict) else {}
+    address = {
+        key: str(raw.get(key) or "").strip()[:120]
+        for key in ADDRESS_FIELDS
+    }
+    return address if any(address.values()) else None
+
+
+def address_to_json(address: dict[str, str] | None) -> str | None:
+    normalized = normalize_address(address)
+    return json.dumps(normalized) if normalized else None
+
+
+def address_from_json(value: str | None) -> dict[str, str] | None:
+    if not value:
+        return None
+    try:
+        parsed = json.loads(value)
+    except (TypeError, ValueError):
+        return None
+    return normalize_address(parsed)
 
 
 class AppointmentStatus(str, Enum):
@@ -123,6 +161,7 @@ class Patient:
     phone: str
     gender: str | None = None
     date_of_birth: date | None = None
+    address: dict[str, str] | None = None
 
     def to_dict(self) -> dict:
         return {
@@ -131,6 +170,7 @@ class Patient:
             "phone": self.phone,
             "gender": self.gender,
             "date_of_birth": _iso(self.date_of_birth),
+            "address": self.address,
         }
 
 
@@ -153,6 +193,7 @@ class Appointment:
     token_number: int | None = None
     source: str = "calendar"
     created_at: datetime | None = None
+    patient_address: dict[str, str] | None = None
 
     @property
     def is_active(self) -> bool:
@@ -184,6 +225,7 @@ class Appointment:
             "patient_id": self.patient_id,
             "patient_name": self.patient_name,
             "patient_phone": self.patient_phone,
+            "patient_address": self.patient_address,
             "description": self.description,
             "referred_by": self.referred_by,
             "arrived": self.arrived,

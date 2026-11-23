@@ -53,6 +53,10 @@ let toastTimer = null;
 let leaveModalOpen = false;
 
 const canEdit = () => state.role === "receptionist" || state.role === "admin";
+const canBook = () =>
+  canEdit() ||
+  (state.role === "patient" &&
+    Boolean(state.meta?.flags?.allow_patient_booking));
 
 /* ============================================================
    Bootstrap
@@ -221,6 +225,7 @@ function renderView() {
     stats: state.stats,
     grid: state.grid,
     canEdit: canEdit(),
+    canBook: canBook(),
     isPatient: state.role === "patient",
     isDoctor: state.role === "doctor",
     openEvent: openEventPopover,
@@ -758,6 +763,20 @@ async function removeLeave(id) {
    Patient lookup
    ============================================================ */
 
+function formatAddress(address) {
+  if (!address) return "";
+  const cityState = [address.city, address.state].filter(Boolean).join(", ");
+  const pinCountry = [address.pincode, address.country].filter(Boolean).join(" ");
+  return [
+    address.address_line1,
+    address.address_line2,
+    cityState,
+    pinCountry,
+  ]
+    .filter(Boolean)
+    .join(", ");
+}
+
 async function lookupPatient(phone) {
   const box = $("patientResults");
   if (!box) return;
@@ -765,11 +784,22 @@ async function lookupPatient(phone) {
   try {
     const data = await api.patientAppointments(phone);
     localStorage.setItem(STORAGE.phone, phone);
+    const addressText = formatAddress(data.patient?.address);
+    const addressCard = addressText
+      ? `<div class="patient-address">
+           <span class="pa-label">Saved address</span>
+           <span>${u.escapeHtml(addressText)}</span>
+         </div>`
+      : "";
     if (!data.appointments.length) {
-      box.innerHTML = `<div class="empty-note">No appointments found for that number.</div>`;
+      box.innerHTML =
+        addressCard +
+        `<div class="empty-note">No appointments found for that number.</div>`;
       return;
     }
-    box.innerHTML = data.appointments
+    box.innerHTML =
+      addressCard +
+      data.appointments
       .map(
         (appointment) => `<div class="appt-card">
           <div class="ac-top">
@@ -803,6 +833,7 @@ function openEventPopover(event, anchor) {
     ["Doctor", doctor?.full_name || event.doctor_name],
     ["Patient", event.patient_name],
     ["Phone", event.patient_phone],
+    ["Address", formatAddress(event.patient_address) || "—"],
     ["Reason", event.reason || "—"],
     ["Token", event.token_number ? `#${event.token_number}` : "—"],
     ["Source", event.source || "—"],
@@ -890,11 +921,87 @@ async function handleEventAction(action, event) {
    Booking + reschedule modals
    ============================================================ */
 
+const ADDRESS_INPUTS = [
+  ["address_line1", "Address line 1"],
+  ["address_line2", "Address line2"],
+  ["city", "City"],
+  ["state", "State"],
+  ["pincode", "PIN code"],
+  ["country", "Country"],
+];
+
+const REQUIRED_MARK = `<span class="req" title="Required" aria-hidden="true">*</span>`;
+
+function addressFieldsHtml() {
+  const field = (key, label, placeholder = "", value = "") => `
+    <div class="field"><label>${label}</label>
+      <input name="${key}" maxlength="120" autocomplete="off"
+             placeholder="${placeholder}" value="${value}"></div>`;
+
+  return `<fieldset class="address-fields">
+      <legend>Address <span class="optional">optional</span></legend>
+      ${field("address_line1", "Address line 1", "House no., street, area")}
+      ${field("address_line2", "Address line 2", "Landmark, locality")}
+      <div class="two">
+        ${field("city", "City", "City")}
+        ${field("state", "State", "State")}
+      </div>
+      <div class="two">
+        ${field("pincode", "PIN code", "6-digit PIN")}
+        ${field("country", "Country", "", "India")}
+      </div>
+    </fieldset>`;
+}
+
+async function prefillPatientFromPhone(form, phone) {
+  const hint = form.querySelector("#addressHint");
+  const digits = String(phone || "").replace(/\D/g, "");
+  if (!hint) return;
+  if (digits.length < 6) {
+    hint.textContent = "";
+    hint.className = "address-hint";
+    return;
+  }
+
+  const token = String(Number(form.dataset.lookupToken || 0) + 1);
+  form.dataset.lookupToken = token;
+  hint.textContent = "Looking up saved details…";
+  hint.className = "address-hint loading";
+
+  try {
+    const patient = await api.lookupPatient(phone.trim());
+    if (form.dataset.lookupToken !== token) return;
+    if (!patient) {
+      hint.textContent = "New patient — add an address if needed.";
+      hint.className = "address-hint muted";
+      return;
+    }
+    if (!form.elements.patient_name.value.trim() && patient.name) {
+      form.elements.patient_name.value = patient.name;
+    }
+    const address = patient.address || {};
+    ADDRESS_INPUTS.forEach(([key]) => {
+      const input = form.elements[key];
+      if (input && address[key] && !input.value.trim()) input.value = address[key];
+    });
+    const hasAddress = Boolean(address.address_line1 || address.city);
+    hint.textContent = hasAddress
+      ? "Saved address loaded — edit if needed."
+      : "Patient found — no saved address yet.";
+    hint.className = "address-hint success";
+  } catch {
+    if (form.dataset.lookupToken !== token) return;
+    hint.textContent = "";
+    hint.className = "address-hint";
+  }
+}
+
 function openBooking({ date, time, doctorId } = {}) {
-  if (!canEdit()) return;
+  if (!canBook()) return;
 
   const chosenDoctor = doctorId || state.doctorId || state.meta.doctors[0]?.id;
   const chosenDate = date || state.date;
+  const savedPhone = localStorage.getItem(STORAGE.phone) || "";
 
   const doctorOptions = state.meta.doctors
     .map(
@@ -908,16 +1015,19 @@ function openBooking({ date, time, doctorId } = {}) {
     <p class="modal-sub">${u.escapeHtml(state.meta.clinic.name)} · ${u.escapeHtml(chosenDate)}</p>
     <form id="bookingForm" class="form-grid">
       <div class="two">
-        <div class="field"><label>Patient name</label>
+        <div class="field"><label>Patient name ${REQUIRED_MARK}</label>
           <input name="patient_name" required maxlength="120" autocomplete="off" placeholder="Full name"></div>
-        <div class="field"><label>Phone</label>
-          <input name="patient_phone" required maxlength="20" inputmode="tel" autocomplete="off" placeholder="10-digit number"></div>
+        <div class="field"><label>Phone ${REQUIRED_MARK}</label>
+          <input name="patient_phone" required maxlength="20" inputmode="tel" autocomplete="off"
+                 placeholder="10-digit number" value="${u.escapeHtml(savedPhone)}"></div>
       </div>
       <div class="two">
-        <div class="field"><label>Doctor</label><select name="doctor_id">${doctorOptions}</select></div>
-        <div class="field"><label>Date</label><input type="date" name="date" value="${chosenDate}" required></div>
+        <div class="field"><label>Doctor ${REQUIRED_MARK}</label><select name="doctor_id">${doctorOptions}</select></div>
+        <div class="field"><label>Date ${REQUIRED_MARK}</label><input type="date" name="date" value="${chosenDate}" required></div>
       </div>
-      <div class="field"><label>Time slot</label><select name="time" required><option value="">Loading…</option></select></div>
+      <div class="field"><label>Time slot ${REQUIRED_MARK}</label><select name="time" required><option value="">Loading…</option></select></div>
+      <p id="addressHint" class="address-hint" aria-live="polite"></p>
+      ${addressFieldsHtml()}
       <div class="field"><label>Reason / symptoms</label><textarea name="reason" maxlength="500" placeholder="Optional"></textarea></div>
       <label class="checkbox"><input type="checkbox" name="emergency"> Emergency / urgent</label>
       <div id="bookingError" class="modal-error" hidden></div>
@@ -936,18 +1046,38 @@ function openBooking({ date, time, doctorId } = {}) {
   form.elements.date.addEventListener("change", loadSlots);
   loadSlots();
 
+  const phoneInput = form.elements.patient_phone;
+  const lookup = () => prefillPatientFromPhone(form, phoneInput.value);
+  phoneInput.addEventListener("change", lookup);
+  phoneInput.addEventListener("blur", lookup);
+  if (savedPhone) lookup();
+
   form.querySelector("[data-close]").addEventListener("click", closeModal);
   form.addEventListener("submit", async (submitEvent) => {
     submitEvent.preventDefault();
     const errorBox = $("bookingError");
     errorBox.hidden = true;
 
+    const name = form.elements.patient_name.value.trim();
+    const phone = form.elements.patient_phone.value.trim();
+    if (!name || !phone || !form.elements.doctor_id.value || !form.elements.date.value || !form.elements.time.value) {
+      errorBox.textContent = "Please complete all required fields (marked *).";
+      errorBox.hidden = false;
+      return;
+    }
+
+    const address = {};
+    ADDRESS_INPUTS.forEach(([key]) => {
+      address[key] = form.elements[key].value.trim();
+    });
+
     const payload = {
       doctor_id: form.elements.doctor_id.value,
       date: form.elements.date.value,
       time: form.elements.time.value,
-      patient_name: form.elements.patient_name.value.trim(),
-      patient_phone: form.elements.patient_phone.value.trim(),
+      patient_name: name,
+      patient_phone: phone,
+      address,
       reason: form.elements.reason.value.trim() || null,
       emergency: form.elements.emergency.checked,
     };
@@ -1175,7 +1305,7 @@ function syncControls() {
   $("roleSelect").value = state.role;
   $("doctorSelect").hidden = state.role !== "doctor";
   if (state.doctorId) $("doctorSelect").value = state.doctorId;
-  $("newApptBtn").hidden = !canEdit();
+  $("newApptBtn").hidden = !canBook();
 
   const leaveBtn = $("topLeaveBtn");
   leaveBtn.classList.toggle("active", state.role === "doctor");

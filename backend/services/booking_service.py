@@ -10,7 +10,7 @@ from datetime import date, datetime, time, timedelta
 
 from .. import config
 from ..datasource.base import DataSource
-from ..domain import Appointment, BookingError, Doctor
+from ..domain import Appointment, BookingError, Doctor, normalize_address
 from .calendar_service import today
 
 
@@ -94,6 +94,7 @@ def book(
     start_time: str,
     patient_name: str,
     patient_phone: str,
+    patient_address: dict[str, str] | None = None,
     reason: str | None = None,
     description: str | None = None,
     referred_by: str | None = None,
@@ -125,6 +126,7 @@ def book(
         doctor_id=doctor_id,
         day=day,
         start_time=slot.strftime("%H:%M"),
+        patient_address=normalize_address(patient_address),
         reason=reason,
         description=description,
         referred_by=referred_by,

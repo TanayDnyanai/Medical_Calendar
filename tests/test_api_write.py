@@ -50,11 +50,12 @@ def test_double_booking_is_rejected(client, open_day):
     assert second.json()["code"] == "slot_taken"
 
 
-def test_patients_cannot_book(client, open_day):
+def test_patients_can_book(client, open_day):
     response = client.post(
         "/api/appointments", json=_payload(open_day), headers=headers("patient")
     )
-    assert response.status_code == 403
+    assert response.status_code == 201, response.text
+    assert response.json()["patient_phone"] == "9000000001"
 
 
 def test_holiday_blocks_booking(client, open_day):
