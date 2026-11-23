@@ -131,7 +131,7 @@ async function refresh() {
   try {
     const leaveEnd = u.iso(u.addDays(u.parseISO(state.meta.today), 365));
     const leaveRequest =
-      state.role === "doctor"
+      state.role === "doctor" && typeof api.holidays === "function"
         ? api.holidays(state.meta.today, leaveEnd)
         : Promise.resolve(null);
     const [data, stats, leaveData] = await Promise.all([

@@ -48,6 +48,19 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+
+@app.middleware("http")
+async def revalidate_static_assets(request: Request, call_next):
+    """Force browsers to revalidate static files after a deploy.
+
+    Without this, a cached older api.js can be paired with a newer app.js and
+    produce confusing "api.<method> is not a function" errors.
+    """
+    response = await call_next(request)
+    if request.url.path.startswith("/static/"):
+        response.headers["Cache-Control"] = "no-cache"
+    return response
+
 _STATUS_CODES = {
     "not_found": 404,
     "forbidden": 403,
