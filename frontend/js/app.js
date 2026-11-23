@@ -318,15 +318,29 @@ function searchPanelHtml() {
 }
 
 function leaveRowHtml(leave) {
-  const dateLabel = leave.date.slice(5);
-  const endLabel =
+  const start = u.parseISO(leave.date);
+  const end =
     leave.end_date && leave.end_date !== leave.date
-      ? ` – ${leave.end_date.slice(5)}`
-      : "";
-  return `<div class="holiday-item leave-item">
-      <span class="h-date">${dateLabel}${endLabel}</span>
-      <span class="h-name" title="${u.escapeHtml(leave.name)}">${u.escapeHtml(leave.name)}</span>
-      <button data-leave-delete="${leave.id}" title="Cancel leave">✕</button>
+      ? u.parseISO(leave.end_date)
+      : null;
+  const range = end
+    ? ` – ${u.pad(end.getDate())} ${u.MONTHS_SHORT[end.getMonth()]}`
+    : "";
+  const weekday = u.WEEKDAYS_SHORT[(start.getDay() + 6) % 7];
+
+  return `<div class="leave-card" title="${u.escapeHtml(
+    `${leave.date}${leave.end_date ? ` to ${leave.end_date}` : ""} — ${leave.name}`
+  )}">
+      <div class="leave-date">
+        <span class="leave-day">${u.pad(start.getDate())}</span>
+        <span class="leave-month">${u.MONTHS_SHORT[start.getMonth()]}</span>
+      </div>
+      <div class="leave-info">
+        <span class="leave-reason">${u.escapeHtml(leave.name)}</span>
+        <span class="leave-meta"><span class="leave-dot"></span>${weekday}${range} · Confirmed</span>
+      </div>
+      <button class="leave-cancel" data-leave-delete="${leave.id}"
+              title="Cancel leave" aria-label="Cancel leave">✕</button>
     </div>`;
 }
 
@@ -336,20 +350,52 @@ function doctorLeavePanelHtml() {
   const leaves = (state.myLeaves || []).filter((leave) => leave.date >= today);
   const items = leaves.length
     ? leaves.map(leaveRowHtml).join("")
-    : `<div class="empty-note">No upcoming leave.</div>`;
+    : `<div class="side-empty">
+        <span class="side-empty-icon">
+          <svg viewBox="0 0 24 24" width="22" height="22" fill="none"
+               stroke="currentColor" stroke-width="1.7" stroke-linecap="round"
+               stroke-linejoin="round" aria-hidden="true">
+            <rect x="3" y="5" width="18" height="16" rx="2"/>
+            <path d="M16 3v4M8 3v4M3 11h18"/>
+          </svg>
+        </span>
+        <strong>No upcoming leave</strong>
+        <span>Confirmed leave will appear here.</span>
+      </div>`;
 
-  return `<div class="panel leave-panel">
-      <h3 class="section-title">My leave</h3>
-      <div class="inline-form">
-        <label class="leave-label" for="leaveDate">Leave date</label>
-        <input type="date" id="leaveDate" min="${today}" value="${selected}">
-        <label class="leave-label" for="leaveReason">Reason</label>
-        <input id="leaveReason" placeholder="Reason for leave" maxlength="120">
-        <button class="btn" id="applyLeaveBtn">Apply for leave</button>
+  return `<div class="panel side-panel leave-panel">
+      <div class="side-panel-head">
+        <span class="side-panel-icon" aria-hidden="true">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none"
+               stroke="currentColor" stroke-width="1.8" stroke-linecap="round"
+               stroke-linejoin="round">
+            <rect x="3" y="5" width="18" height="16" rx="2"/>
+            <path d="M16 3v4M8 3v4M3 11h18"/>
+            <path d="M9 16l2 2 4-4"/>
+          </svg>
+        </span>
+        <div class="side-panel-heading">
+          <h3 class="side-panel-title">My leave</h3>
+          <p class="side-panel-sub">Plan a day off</p>
+        </div>
+        ${leaves.length ? `<span class="side-panel-count">${leaves.length}</span>` : ""}
       </div>
-      <div class="leave-list">
-        <div class="leave-subhead">Upcoming</div>
-        ${items}
+      <div class="side-panel-body">
+        <div class="leave-form">
+          <label class="field-label" for="leaveDate">Leave date</label>
+          <input type="date" id="leaveDate" min="${today}" value="${selected}">
+          <label class="field-label" for="leaveReason">Reason</label>
+          <input id="leaveReason" placeholder="e.g. Family function" maxlength="120">
+          <button class="btn leave-apply-btn" id="applyLeaveBtn">Apply for leave</button>
+          <p class="leave-note">This day will be blocked for new appointments.</p>
+        </div>
+        <div class="leave-list">
+          <div class="leave-list-head">
+            <span>Upcoming</span>
+            ${leaves.length ? `<span class="leave-count">${leaves.length}</span>` : ""}
+          </div>
+          ${items}
+        </div>
       </div>
     </div>`;
 }
@@ -402,33 +448,92 @@ function holidayDisplayName(holiday) {
   if (holiday.scope !== "DOCTOR") return holiday.name;
   const doctor = state.meta.doctors.find((item) => item.id === holiday.doctor_id);
   const who = doctor?.full_name || holiday.doctor_id || "Doctor";
-  return holiday.type === "LEAVE"
-    ? `Leave · ${who} · ${holiday.name}`
-    : `${who} · ${holiday.name}`;
+  return `${who} · ${holiday.name}`;
+}
+
+function holidayKind(holiday) {
+  if (holiday.scope === "DOCTOR" && holiday.type === "LEAVE") {
+    return { label: "Leave", className: "leave" };
+  }
+  if (holiday.type === "CLOSED") {
+    return { label: "Closure", className: "closure" };
+  }
+  return { label: "Public holiday", className: "" };
+}
+
+function holidayCardHtml(holiday) {
+  const start = u.parseISO(holiday.date);
+  const end =
+    holiday.end_date && holiday.end_date !== holiday.date
+      ? u.parseISO(holiday.end_date)
+      : null;
+  const range = end
+    ? ` – ${u.pad(end.getDate())} ${u.MONTHS_SHORT[end.getMonth()]}`
+    : "";
+  const label = holidayDisplayName(holiday);
+  const kind = holidayKind(holiday);
+  const isLeave = holiday.scope === "DOCTOR" && holiday.type === "LEAVE";
+
+  return `<div class="holiday-card${isLeave ? " is-leave" : ""}" title="${u.escapeHtml(label)}">
+      <div class="holiday-date">
+        <span class="holiday-day">${u.pad(start.getDate())}</span>
+        <span class="holiday-month">${u.MONTHS_SHORT[start.getMonth()]}</span>
+      </div>
+      <div class="holiday-info">
+        <span class="holiday-name">${u.escapeHtml(label)}</span>
+        <span class="holiday-meta">
+          <span class="holiday-kind ${kind.className}">${kind.label}</span>
+          ${range ? `<span class="holiday-range">${range}</span>` : ""}
+        </span>
+      </div>
+      <button class="holiday-remove" data-holiday-delete="${holiday.id}"
+              title="Remove" aria-label="Remove">✕</button>
+    </div>`;
 }
 
 function holidayPanelHtml() {
   const holidays = state.data?.holidays || [];
   const items = holidays.length
-    ? holidays
-        .map((holiday) => {
-          const label = holidayDisplayName(holiday);
-          return `<div class="holiday-item">
-            <span class="h-date">${holiday.date.slice(5)}</span>
-            <span class="h-name" title="${u.escapeHtml(label)}">${u.escapeHtml(label)}</span>
-            <button data-holiday-delete="${holiday.id}" title="Remove">✕</button>
-          </div>`;
-        })
-        .join("")
-    : `<div class="empty-note">No holidays in this range.</div>`;
+    ? holidays.map(holidayCardHtml).join("")
+    : `<div class="side-empty">
+        <span class="side-empty-icon">
+          <svg viewBox="0 0 24 24" width="22" height="22" fill="none"
+               stroke="currentColor" stroke-width="1.7" stroke-linecap="round"
+               stroke-linejoin="round" aria-hidden="true">
+            <rect x="3" y="5" width="18" height="16" rx="2"/>
+            <path d="M16 3v4M8 3v4M3 11h18"/>
+          </svg>
+        </span>
+        <strong>No holidays in this range</strong>
+        <span>Clinic closures will appear here.</span>
+      </div>`;
 
-  return `<div class="panel">
-      <h3 class="section-title">Holidays &amp; closures</h3>
-      ${items}
-      <div class="inline-form">
-        <input type="date" id="holidayDate" value="${state.date}">
-        <input id="holidayName" placeholder="Closure name" maxlength="120">
-        <button class="btn" id="addHolidayBtn">Add closure</button>
+  return `<div class="panel side-panel holiday-panel">
+      <div class="side-panel-head">
+        <span class="side-panel-icon" aria-hidden="true">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none"
+               stroke="currentColor" stroke-width="1.8" stroke-linecap="round"
+               stroke-linejoin="round">
+            <rect x="3" y="5" width="18" height="16" rx="2"/>
+            <path d="M16 3v4M8 3v4M3 11h18"/>
+            <path d="M9.5 15.5l5 5M14.5 15.5l-5 5"/>
+          </svg>
+        </span>
+        <div class="side-panel-heading">
+          <h3 class="side-panel-title">Holidays &amp; closures</h3>
+          <p class="side-panel-sub">Clinic-wide days off</p>
+        </div>
+        ${holidays.length ? `<span class="side-panel-count">${holidays.length}</span>` : ""}
+      </div>
+      <div class="side-panel-body">
+        <div class="holiday-list">${items}</div>
+        <div class="inline-form holiday-form">
+          <label class="field-label" for="holidayDate">Closure date</label>
+          <input type="date" id="holidayDate" value="${state.date}">
+          <label class="field-label" for="holidayName">Name</label>
+          <input id="holidayName" placeholder="e.g. Diwali" maxlength="120">
+          <button class="btn holiday-add-btn" id="addHolidayBtn">Add closure</button>
+        </div>
       </div>
     </div>`;
 }

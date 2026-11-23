@@ -26,10 +26,15 @@ export function renderDay(root, ctx) {
   const headCells = doctors.map((block) => {
     const doctor = block.doctor;
     const holiday = block.holiday;
-    return `<div class="res-head-cell">
+    const leave = holiday && holiday.type === "LEAVE" ? holiday : null;
+    const sub = leave
+      ? `<span class="rh-leave">On leave</span>
+         <span class="rh-leave-reason" title="${escapeHtml(leave.name)}">${escapeHtml(leave.name)}</span>`
+      : `${escapeHtml(doctor.specialization)}${holiday ? ` · ${escapeHtml(holiday.name)}` : ""}`;
+    return `<div class="res-head-cell${leave ? " on-leave" : ""}">
         <div class="rh-bar" style="background:${doctor.color}"></div>
         <span class="rh-name" title="${escapeHtml(doctor.full_name)}">${escapeHtml(doctor.full_name)}</span>
-        <span class="rh-sub">${escapeHtml(doctor.specialization)}${holiday ? ` · ${escapeHtml(holiday.name)}` : ""}</span>
+        <span class="rh-sub">${sub}</span>
       </div>`;
   }).join("");
 
@@ -46,7 +51,8 @@ export function renderDay(root, ctx) {
         continue;
       }
       if (slot.status === "HOLIDAY") {
-        cells.push(`<div class="res-cell holiday"></div>`);
+        const isLeave = block.holiday && block.holiday.type === "LEAVE";
+        cells.push(`<div class="res-cell holiday${isLeave ? " leave" : ""}"></div>`);
         continue;
       }
       if (slot.status === "BOOKED" && slot.appointment) {

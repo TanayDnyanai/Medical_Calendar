@@ -19,6 +19,9 @@
   --danger: #d93025;
   --green: #188038;
   --amber: #f29900;
+  --teal: #0f9d9a;
+  --teal-dark: #0b7f7c;
+  --teal-soft: #e6f6f5;
   --radius: 8px;
   --shadow-1: 0 1px 2px rgba(60, 64, 67, 0.3), 0 1px 3px 1px rgba(60, 64, 67, 0.15);
   --shadow-2: 0 4px 8px 3px rgba(60, 64, 67, 0.15), 0 1px 3px rgba(60, 64, 67, 0.3);
@@ -671,6 +674,24 @@ select:focus, input:focus, textarea:focus {
   overflow: hidden;
   text-overflow: ellipsis;
 }
+.res-head-cell .rh-leave {
+  display: inline-block;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: var(--teal-soft);
+  color: var(--teal-dark);
+  font-size: 8.5px;
+  font-weight: 700;
+  letter-spacing: 0.3px;
+  text-transform: uppercase;
+  vertical-align: 1px;
+}
+.res-head-cell .rh-leave-reason {
+  margin-left: 4px;
+  color: var(--teal-dark);
+  font-weight: 600;
+}
+.res-head-cell.on-leave { background: #f5fbfa; }
 .res-head-cell .rh-bar {
   height: 3px;
   border-radius: 2px;
@@ -711,6 +732,15 @@ select:focus, input:focus, textarea:focus {
 .res-cell.booked { cursor: default; }
 .res-cell.booked:hover { background: transparent; }
 .res-cell.holiday { background: var(--holiday-bg); cursor: not-allowed; }
+.res-cell.holiday.leave {
+  background: repeating-linear-gradient(
+    135deg,
+    #eef9f8,
+    #eef9f8 6px,
+    #e6f5f4 6px,
+    #e6f5f4 12px
+  );
+}
 .res-cell.past { background: #fafafa; cursor: not-allowed; }
 
 .res-event {
@@ -785,22 +815,379 @@ select:focus, input:focus, textarea:focus {
 .inline-form .row { display: flex; gap: 6px; }
 .inline-form .row input { flex: 1; min-width: 0; }
 
-.leave-panel .inline-form { margin-top: 4px; }
-.leave-panel .leave-label {
+/* ---------------- Sidebar panels ---------------- */
+
+.side-panel {
+  padding: 0;
+  overflow: hidden;
+  border-radius: 10px;
+}
+
+.side-panel-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 12px;
+  border-bottom: 1px solid var(--line-soft);
+}
+
+.side-panel-icon {
+  width: 34px;
+  height: 34px;
+  border-radius: 10px;
+  display: grid;
+  place-items: center;
+  flex: 0 0 auto;
+}
+
+.side-panel-heading { flex: 1; min-width: 0; }
+
+.side-panel-title {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--text-strong);
+}
+
+.side-panel-sub {
+  margin: 2px 0 0;
+  font-size: 10.5px;
+  color: var(--muted);
+}
+
+.side-panel-count {
+  flex: 0 0 auto;
+  min-width: 20px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 700;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+
+.side-panel-body { padding: 12px; }
+
+/* Leave panel */
+
+.leave-panel {
+  border-color: #cfe9e6;
+  box-shadow: 0 1px 2px rgba(15, 157, 154, 0.07);
+}
+.leave-panel .side-panel-head {
+  background: linear-gradient(135deg, #eefaf8 0%, #f7fdfc 70%, #ffffff 100%);
+  border-bottom-color: #d9efec;
+}
+.leave-panel .side-panel-icon { background: var(--teal-soft); color: var(--teal-dark); }
+.leave-panel .side-panel-count { background: var(--teal-soft); color: var(--teal-dark); }
+
+.field-label {
   color: var(--muted);
   font-size: 10px;
-  font-weight: 600;
+  font-weight: 700;
   letter-spacing: 0.4px;
   text-transform: uppercase;
 }
-.leave-list { margin-top: 12px; }
-.leave-subhead {
+
+.leave-form { display: flex; flex-direction: column; gap: 7px; }
+.leave-form input,
+.holiday-form input {
+  width: 100%;
+  padding: 7px 9px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--bg);
+  font-size: 12px;
+  outline: none;
+  transition: border-color 0.12s, box-shadow 0.12s;
+}
+.leave-form input:focus,
+.holiday-form input:focus {
+  border-color: var(--teal);
+  box-shadow: 0 0 0 3px rgba(15, 157, 154, 0.13);
+}
+.holiday-form input:focus {
+  border-color: #c5221f;
+  box-shadow: 0 0 0 3px rgba(197, 34, 31, 0.1);
+}
+.leave-apply-btn {
+  width: 100%;
+  margin-top: 2px;
+  background: var(--teal);
+  border-color: var(--teal);
+  color: #fff;
+  font-weight: 600;
+  box-shadow: 0 1px 2px rgba(15, 157, 154, 0.3);
+}
+.leave-apply-btn:hover {
+  background: var(--teal-dark);
+  border-color: var(--teal-dark);
+}
+.leave-note {
+  margin: 0;
   color: var(--muted);
   font-size: 10px;
-  font-weight: 600;
+  line-height: 1.35;
+}
+
+.leave-list { margin-top: 14px; }
+.leave-list-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 6px;
+  color: var(--muted);
+  font-size: 10px;
+  font-weight: 700;
   letter-spacing: 0.4px;
-  margin-bottom: 2px;
   text-transform: uppercase;
+}
+.leave-count {
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--teal-soft);
+  color: var(--teal-dark);
+  font-size: 10px;
+  font-weight: 700;
+}
+
+.leave-card {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 6px;
+  padding: 7px;
+  border: 1px solid #e3efee;
+  border-left: 3px solid var(--teal);
+  border-radius: 7px;
+  background: #fbfefe;
+  transition: background 0.12s, border-color 0.12s, box-shadow 0.12s;
+}
+.leave-card:hover {
+  background: #f4fbfa;
+  border-color: #cce8e5;
+  border-left-color: var(--teal-dark);
+  box-shadow: 0 1px 3px rgba(15, 157, 154, 0.12);
+}
+.leave-date {
+  flex: 0 0 auto;
+  width: 38px;
+  padding: 3px 0;
+  border-radius: 6px;
+  background: var(--teal-soft);
+  text-align: center;
+}
+.leave-day {
+  display: block;
+  color: var(--teal-dark);
+  font-size: 14px;
+  font-weight: 700;
+  line-height: 1.1;
+  font-variant-numeric: tabular-nums;
+}
+.leave-month {
+  display: block;
+  color: var(--teal-dark);
+  font-size: 8.5px;
+  font-weight: 700;
+  letter-spacing: 0.5px;
+  line-height: 1.2;
+  opacity: 0.8;
+  text-transform: uppercase;
+}
+.leave-info {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+.leave-reason {
+  overflow: hidden;
+  color: var(--text-strong);
+  font-size: 12px;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.leave-meta {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  overflow: hidden;
+  color: var(--muted);
+  font-size: 9.5px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.leave-dot {
+  width: 5px;
+  height: 5px;
+  flex: 0 0 auto;
+  border-radius: 50%;
+  background: var(--teal);
+}
+.leave-cancel,
+.holiday-remove {
+  flex: 0 0 auto;
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: none;
+  border-radius: 50%;
+  background: transparent;
+  color: #9aa0a6;
+  opacity: 0;
+  transition: background 0.12s, color 0.12s, opacity 0.12s;
+}
+.leave-card:hover .leave-cancel,
+.leave-cancel:focus-visible,
+.holiday-card:hover .holiday-remove,
+.holiday-remove:focus-visible {
+  opacity: 1;
+}
+.leave-cancel:hover,
+.holiday-remove:hover {
+  background: #fdf3f2;
+  color: var(--danger);
+}
+
+/* Holiday panel */
+
+.holiday-panel {
+  border-color: #f1dcd8;
+}
+.holiday-panel .side-panel-head {
+  background: linear-gradient(135deg, #fdf2f0 0%, #fffafa 70%, #ffffff 100%);
+  border-bottom-color: #f1dcd8;
+}
+.holiday-panel .side-panel-icon { background: #fce8e6; color: #c5221f; }
+.holiday-panel .side-panel-count { background: #fce8e6; color: #c5221f; }
+
+.holiday-list { display: flex; flex-direction: column; gap: 6px; }
+.holiday-card {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px;
+  border: 1px solid #f0e1de;
+  border-left: 3px solid #c5221f;
+  border-radius: 7px;
+  background: #fffbfa;
+  transition: background 0.12s, border-color 0.12s, box-shadow 0.12s;
+}
+.holiday-card:hover {
+  background: #fff7f5;
+  border-color: #e9cfc9;
+  box-shadow: 0 1px 3px rgba(197, 34, 31, 0.1);
+}
+.holiday-card.is-leave {
+  border-color: #e3efee;
+  border-left-color: var(--teal);
+  background: #fbfefe;
+}
+.holiday-card.is-leave:hover {
+  border-color: #cce8e5;
+  background: #f4fbfa;
+  box-shadow: 0 1px 3px rgba(15, 157, 154, 0.12);
+}
+.holiday-date {
+  flex: 0 0 auto;
+  width: 38px;
+  padding: 3px 0;
+  border-radius: 6px;
+  background: #fce8e6;
+  text-align: center;
+}
+.holiday-card.is-leave .holiday-date { background: var(--teal-soft); }
+.holiday-day {
+  display: block;
+  color: #a50e0e;
+  font-size: 14px;
+  font-weight: 700;
+  line-height: 1.1;
+  font-variant-numeric: tabular-nums;
+}
+.holiday-card.is-leave .holiday-day { color: var(--teal-dark); }
+.holiday-month {
+  display: block;
+  color: #a50e0e;
+  font-size: 8.5px;
+  font-weight: 700;
+  letter-spacing: 0.5px;
+  line-height: 1.2;
+  opacity: 0.8;
+  text-transform: uppercase;
+}
+.holiday-card.is-leave .holiday-month { color: var(--teal-dark); }
+.holiday-info {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.holiday-name {
+  overflow: hidden;
+  color: var(--text-strong);
+  font-size: 11.5px;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.holiday-meta { display: flex; align-items: center; gap: 4px; }
+.holiday-kind {
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: #fce8e6;
+  color: #a50e0e;
+  font-size: 8.5px;
+  font-weight: 700;
+  letter-spacing: 0.3px;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+.holiday-kind.leave { background: var(--teal-soft); color: var(--teal-dark); }
+.holiday-kind.closure { background: #fef1e0; color: #a05a00; }
+.holiday-range { color: var(--muted); font-size: 9px; white-space: nowrap; }
+
+.holiday-form {
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px solid var(--line-soft);
+}
+.holiday-add-btn { width: 100%; margin-top: 2px; }
+
+.side-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
+  padding: 14px 8px;
+  border: 1px dashed #d4e9e6;
+  border-radius: 8px;
+  background: #fbfefe;
+  color: var(--muted);
+  text-align: center;
+}
+.side-empty strong {
+  color: var(--text-strong);
+  font-size: 11.5px;
+  font-weight: 600;
+}
+.side-empty span { font-size: 10px; }
+.side-empty-icon { color: var(--teal); opacity: 0.65; margin-bottom: 2px; }
+.holiday-panel .side-empty {
+  border-color: #ecd9d5;
+  background: #fffbfa;
+}
+.holiday-panel .side-empty-icon { color: #c5221f; }
+
+@media (hover: none) {
+  .leave-cancel,
+  .holiday-remove { opacity: 1; }
 }
 
 .appt-card {
