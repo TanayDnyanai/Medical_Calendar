@@ -251,6 +251,11 @@ class Holiday:
             return True
         return doctor_id is not None and self.doctor_id == doctor_id
 
+    @property
+    def blocks_booking(self) -> bool:
+        """Doctor leave and clinic closures block slots; common leave does not."""
+        return not (self.scope == "CLINIC" and self.type == "LEAVE")
+
     def to_dict(self) -> dict:
         return {
             "id": self.id,

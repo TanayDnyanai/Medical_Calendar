@@ -1,4 +1,4 @@
-"""API contract tests: roles, redaction and read shapes."""
+"""API contract tests: roles, access parity and read shapes."""
 
 from __future__ import annotations
 
@@ -43,29 +43,29 @@ def test_calendar_returns_seeded_day(client):
     assert "patient_name" in payload["days"][0]["events"][0]
 
 
-def test_patient_payload_is_redacted(client):
-    response = client.get(
+def test_patient_payload_matches_receptionist(client):
+    patient = client.get(
         "/api/calendar",
         params={"from": "2026-11-18", "to": "2026-11-18"},
         headers=headers("patient"),
     )
-    assert response.status_code == 200
-    body = response.text
+    receptionist = client.get(
+        "/api/calendar",
+        params={"from": "2026-11-18", "to": "2026-11-18"},
+        headers=headers("receptionist"),
+    )
+    assert patient.status_code == 200
+    assert receptionist.status_code == 200
 
-    assert "patient_name" not in body
-    assert "patient_phone" not in body
-    assert "9090909090" not in body
-    assert "emergency" not in body
+    body = patient.text
+    assert "patient_name" in body
+    assert "patient_phone" in body
+    assert "emergency" in body
 
-    event = response.json()["days"][0]["events"][0]
-    assert set(event) == {
-        "doctor_id",
-        "doctor_name",
-        "start",
-        "end",
-        "status",
-        "is_active",
-    }
+    patient_event = patient.json()["days"][0]["events"][0]
+    staff_event = receptionist.json()["days"][0]["events"][0]
+    assert set(patient_event) == set(staff_event)
+    assert patient_event["patient_name"] == staff_event["patient_name"]
 
 
 def test_doctor_only_sees_own_appointments(client):

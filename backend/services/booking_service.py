@@ -51,7 +51,9 @@ def _guard(
             )
 
     for holiday in source.list_holidays(day, day):
-        if holiday.covers(day, doctor.id):
+        # Common (clinic-wide) leave is informational only — both patients
+        # and staff may still book on it. Doctor leave and closures block slots.
+        if holiday.blocks_booking and holiday.covers(day, doctor.id):
             raise BookingError(
                 f"{day.strftime('%d %b')} is unavailable: {holiday.name}.",
                 code="holiday",
@@ -155,9 +157,9 @@ def reschedule(
     day: date,
     start_time: str,
 ) -> Appointment:
-    if role not in config.STAFF_ROLES:
+    if role not in (*config.STAFF_ROLES, "patient"):
         raise BookingError(
-            "Only receptionists and admins can reschedule appointments.",
+            "This role cannot reschedule appointments.",
             code="forbidden",
         )
 

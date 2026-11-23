@@ -61,7 +61,11 @@ def test_patients_can_book(client, open_day):
 def test_holiday_blocks_booking(client, open_day):
     holiday = client.post(
         "/api/holidays",
-        json={"date": open_day.isoformat(), "name": "Test Closure"},
+        json={
+            "date": open_day.isoformat(),
+            "name": "Test Closure",
+            "type": "CLOSED",
+        },
         headers=headers("admin"),
     )
     assert holiday.status_code == 201, holiday.text
@@ -184,6 +188,84 @@ def test_patient_lookup(client):
     assert payload["appointments"]
 
 
-def test_patient_cannot_fetch_appointment_by_id(client):
+def test_patient_can_fetch_appointment_by_id(client):
     response = client.get("/api/appointments/2", headers=headers("patient"))
-    assert response.status_code == 403
+    assert response.status_code == 200
+    assert response.json()["patient_name"]
+
+
+def test_patient_can_reschedule_appointment(client, open_day):
+    created = client.post(
+        "/api/appointments", json=_payload(open_day), headers=headers("patient")
+    ).json()
+
+    moved = client.patch(
+        f"/api/appointments/{created['id']}",
+        json={"date": open_day.isoformat(), "time": "10:00"},
+        headers=headers("patient"),
+    )
+    assert moved.status_code == 200, moved.text
+    assert moved.json()["start"].endswith("10:00:00+05:30")
+
+
+def test_patient_can_cancel_appointment(client, open_day):
+    created = client.post(
+        "/api/appointments", json=_payload(open_day), headers=headers("patient")
+    ).json()
+
+    cancelled = client.post(
+        f"/api/appointments/{created['id']}/cancel",
+        json={"reason": "Cancelled by patient"},
+        headers=headers("patient"),
+    )
+    assert cancelled.status_code == 200
+    assert cancelled.json()["status"] == "CANCELLED"
+
+
+def test_patient_can_check_in(client, open_day):
+    created = client.post(
+        "/api/appointments", json=_payload(open_day), headers=headers("patient")
+    ).json()
+
+    checked_in = client.post(
+        f"/api/appointments/{created['id']}/check-in", headers=headers("patient")
+    )
+    assert checked_in.status_code == 200
+    assert checked_in.json()["status"] == "CHECKED_IN"
+
+
+def test_common_leave_allows_booking_for_patient_and_receptionist(client, open_day):
+    leave = client.post(
+        "/api/holidays",
+        json={
+            "date": open_day.isoformat(),
+            "name": "Clinic common leave",
+            "type": "LEAVE",
+        },
+        headers=headers("admin"),
+    )
+    assert leave.status_code == 201, leave.text
+    assert leave.json()["type"] == "LEAVE"
+
+    for role, time, phone in (
+        ("patient", "09:00", "9000000011"),
+        ("receptionist", "09:30", "9000000012"),
+    ):
+        response = client.post(
+            "/api/appointments",
+            json=_payload(open_day, time=time, phone=phone),
+            headers=headers(role),
+        )
+        assert response.status_code == 201, response.text
+
+    grid = client.get(
+        "/api/day-grid",
+        params={"date": open_day.isoformat(), "doctor_id": DOCTOR},
+        headers=headers("patient"),
+    ).json()
+    block = grid["doctors"][0]
+    assert block["holiday"]["type"] == "LEAVE"
+    assert any(
+        slot["time"] == "10:00" and slot["status"] == "AVAILABLE"
+        for slot in block["slots"]
+    )

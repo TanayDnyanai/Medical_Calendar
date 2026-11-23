@@ -330,6 +330,14 @@ class ProductionDataSource(DataSource):
             holiday = next(
                 (item for item in holidays if item.covers(day, doctor.id)), None
             )
+            blocking_holiday = next(
+                (
+                    item
+                    for item in holidays
+                    if item.blocks_booking and item.covers(day, doctor.id)
+                ),
+                None,
+            )
             windows = [
                 schedule
                 for schedule in doctor.schedules
@@ -341,7 +349,7 @@ class ProductionDataSource(DataSource):
                     appointment = by_slot.get((doctor.id, slot_time))
                     state = (
                         "HOLIDAY"
-                        if holiday
+                        if blocking_holiday
                         else "BOOKED"
                         if appointment
                         else "AVAILABLE"
@@ -379,7 +387,9 @@ class ProductionDataSource(DataSource):
                 {
                     "doctor": doctor.to_dict(),
                     "scheduled": bool(windows),
-                    "holiday": holiday.to_dict() if holiday else None,
+                    "holiday": (blocking_holiday or holiday).to_dict()
+                    if (blocking_holiday or holiday)
+                    else None,
                     "slots": slots,
                 }
             )

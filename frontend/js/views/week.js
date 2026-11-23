@@ -64,7 +64,6 @@ function eventHtml(item, ctx, doctorsById) {
   const classes = ["event"];
   if (event.emergency) classes.push("emergency");
   if (!event.is_active) classes.push("cancelled");
-  if (ctx.isPatient) classes.push("patient-view");
 
   const width = 100 / total;
   const style = [
@@ -72,18 +71,10 @@ function eventHtml(item, ctx, doctorsById) {
     `height:${Math.max(18, (end - start) * PX_PER_MIN - 2)}px`,
     `left:calc(${column * width}% + 1px)`,
     `width:calc(${width}% - 3px)`,
-    `background:${ctx.isPatient ? "" : tint(color)}`,
-    `border-left-color:${ctx.isPatient ? "" : color}`,
-    `color:${ctx.isPatient ? "" : shade(color)}`,
+    `background:${tint(color)}`,
+    `border-left-color:${color}`,
+    `color:${shade(color)}`,
   ].join(";");
-
-  if (ctx.isPatient) {
-    return `<div class="${classes.join(" ")}" style="${style}">
-      <div class="ev-time">${timeHHMM(event.start)}</div>
-      <div class="ev-title">Busy</div>
-      <div class="ev-sub">${escapeHtml(shortName(doctor?.full_name || event.doctor_name))}</div>
-    </div>`;
-  }
 
   const subtitle = ctx.isDoctor
     ? event.reason || doctor?.specialization || ""
@@ -117,7 +108,9 @@ export function renderWeek(root, ctx) {
     const date = parseISO(day.date);
     const classes = ["week-day-head"];
     if (day.is_today) classes.push("today");
-    if (day.is_holiday) classes.push("holiday");
+    const commonLeave =
+      day.holiday?.scope === "CLINIC" && day.holiday.type === "LEAVE";
+    if (day.is_holiday) classes.push(commonLeave ? "common-leave" : "holiday");
     const index = (date.getDay() + 6) % 7;
     return `<div class="${classes.join(" ")}">
         <div class="dow">${WEEKDAYS_SHORT[index]}</div>
@@ -167,7 +160,9 @@ export function renderWeek(root, ctx) {
 
     const classes = ["day-col"];
     if (day.is_today) classes.push("today");
-    if (day.is_holiday) classes.push("holiday");
+    const commonLeave =
+      day.holiday?.scope === "CLINIC" && day.holiday.type === "LEAVE";
+    if (day.is_holiday) classes.push(commonLeave ? "common-leave" : "holiday");
 
     return `<div class="${classes.join(" ")}" style="height:${height}px">
         ${lines.join("")}

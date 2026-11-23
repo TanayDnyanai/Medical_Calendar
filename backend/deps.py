@@ -25,6 +25,11 @@ class Actor:
         return self.role in config.STAFF_ROLES
 
     @property
+    def is_booking_manager(self) -> bool:
+        """Patients and staff can both manage appointments."""
+        return self.role in (*config.STAFF_ROLES, "patient")
+
+    @property
     def is_admin(self) -> bool:
         return self.role == "admin"
 

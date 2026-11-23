@@ -16,6 +16,8 @@
   --bg-hover: #f1f3f4;
   --holiday-bg: #fce8e6;
   --holiday-text: #c5221f;
+  --common-leave-bg: #e8f5e9;
+  --common-leave-text: #1b5e20;
   --danger: #d93025;
   --green: #188038;
   --amber: #f29900;
@@ -438,6 +440,8 @@ select:focus, input:focus, textarea:focus {
 .day-cell.weekend { background: #fbfbfc; }
 .day-cell.holiday { background: var(--holiday-bg); }
 .day-cell.holiday:hover { background: #fadbd8; }
+.day-cell.common-leave { background: var(--common-leave-bg); }
+.day-cell.common-leave:hover { background: #dcedc8; }
 
 .day-head {
   display: flex;
@@ -467,6 +471,7 @@ select:focus, input:focus, textarea:focus {
   overflow: hidden;
   text-overflow: ellipsis;
 }
+.holiday-tag.common-leave { color: var(--common-leave-text); }
 
 .free-badge {
   font-size: 10px;
@@ -554,16 +559,19 @@ select:focus, input:focus, textarea:focus {
 }
 .week-day-head.today .dnum { background: var(--blue); color: #fff; font-weight: 600; }
 .week-day-head.holiday { background: var(--holiday-bg); }
+.week-day-head.common-leave { background: var(--common-leave-bg); }
 .week-day-head .hname {
   display: block;
   font-size: 10px;
   color: var(--holiday-text);
   font-weight: 600;
+
   margin-top: 2px;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
+.week-day-head.common-leave .hname { color: var(--common-leave-text); }
 
 .week-scroll {
   flex: 1;
@@ -595,6 +603,7 @@ select:focus, input:focus, textarea:focus {
 }
 .day-col.today { background: #f8fbff; }
 .day-col.holiday { background: var(--holiday-bg); }
+.day-col.common-leave { background: var(--common-leave-bg); }
 
 .hour-line {
   position: absolute;
@@ -696,8 +705,20 @@ select:focus, input:focus, textarea:focus {
   display: inline-block;
   padding: 0 6px;
   border-radius: 999px;
-  background: var(--teal-soft);
-  color: var(--teal-dark);
+  background: var(--holiday-bg);
+  color: var(--holiday-text);
+  font-size: 8.5px;
+  font-weight: 700;
+  letter-spacing: 0.3px;
+  text-transform: uppercase;
+  vertical-align: 1px;
+}
+.res-head-cell .rh-common-leave {
+  display: inline-block;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: var(--common-leave-bg);
+  color: var(--common-leave-text);
   font-size: 8.5px;
   font-weight: 700;
   letter-spacing: 0.3px;
@@ -706,10 +727,11 @@ select:focus, input:focus, textarea:focus {
 }
 .res-head-cell .rh-leave-reason {
   margin-left: 4px;
-  color: var(--teal-dark);
+  color: var(--holiday-text);
   font-weight: 600;
 }
-.res-head-cell.on-leave { background: #f5fbfa; }
+.res-head-cell.on-leave { background: #fff7f6; }
+.res-head-cell.on-common-leave { background: #f4faf5; }
 .res-head-cell .rh-bar {
   height: 3px;
   border-radius: 2px;
@@ -753,11 +775,15 @@ select:focus, input:focus, textarea:focus {
 .res-cell.holiday.leave {
   background: repeating-linear-gradient(
     135deg,
-    #eef9f8,
-    #eef9f8 6px,
-    #e6f5f4 6px,
-    #e6f5f4 12px
+    #fff4f2,
+    #fff4f2 6px,
+    #fce8e6 6px,
+    #fce8e6 12px
   );
+}
+.res-cell.holiday.common-leave {
+  background: var(--common-leave-bg);
+  cursor: pointer;
 }
 .res-cell.past { background: #fafafa; cursor: not-allowed; }
 
@@ -923,7 +949,8 @@ select:focus, input:focus, textarea:focus {
 
 .leave-form { display: flex; flex-direction: column; gap: 7px; }
 .leave-form input,
-.holiday-form input {
+.holiday-form input,
+.holiday-form select {
   width: 100%;
   padding: 7px 9px;
   border: 1px solid var(--line);
@@ -938,7 +965,8 @@ select:focus, input:focus, textarea:focus {
   border-color: var(--teal);
   box-shadow: 0 0 0 3px rgba(15, 157, 154, 0.13);
 }
-.holiday-form input:focus {
+.holiday-form input:focus,
+.holiday-form select:focus {
   border-color: #c5221f;
   box-shadow: 0 0 0 3px rgba(197, 34, 31, 0.1);
 }
@@ -1115,15 +1143,15 @@ select:focus, input:focus, textarea:focus {
   border-color: #e9cfc9;
   box-shadow: 0 1px 3px rgba(197, 34, 31, 0.1);
 }
-.holiday-card.is-leave {
-  border-color: #e3efee;
-  border-left-color: var(--teal);
-  background: #fbfefe;
+.holiday-card.is-common-leave {
+  border-color: #d6e9d8;
+  border-left-color: #2e7d32;
+  background: #f7fcf8;
 }
-.holiday-card.is-leave:hover {
-  border-color: #cce8e5;
-  background: #f4fbfa;
-  box-shadow: 0 1px 3px rgba(15, 157, 154, 0.12);
+.holiday-card.is-common-leave:hover {
+  border-color: #b6d8ba;
+  background: #eef8f0;
+  box-shadow: 0 1px 3px rgba(46, 125, 50, 0.12);
 }
 .holiday-date {
   flex: 0 0 auto;
@@ -1133,7 +1161,7 @@ select:focus, input:focus, textarea:focus {
   background: #fce8e6;
   text-align: center;
 }
-.holiday-card.is-leave .holiday-date { background: var(--teal-soft); }
+.holiday-card.is-common-leave .holiday-date { background: var(--common-leave-bg); }
 .holiday-day {
   display: block;
   color: #a50e0e;
@@ -1142,7 +1170,7 @@ select:focus, input:focus, textarea:focus {
   line-height: 1.1;
   font-variant-numeric: tabular-nums;
 }
-.holiday-card.is-leave .holiday-day { color: var(--teal-dark); }
+.holiday-card.is-common-leave .holiday-day { color: var(--common-leave-text); }
 .holiday-month {
   display: block;
   color: #a50e0e;
@@ -1153,7 +1181,7 @@ select:focus, input:focus, textarea:focus {
   opacity: 0.8;
   text-transform: uppercase;
 }
-.holiday-card.is-leave .holiday-month { color: var(--teal-dark); }
+.holiday-card.is-common-leave .holiday-month { color: var(--common-leave-text); }
 .holiday-info {
   flex: 1;
   min-width: 0;
@@ -1181,7 +1209,11 @@ select:focus, input:focus, textarea:focus {
   text-transform: uppercase;
   white-space: nowrap;
 }
-.holiday-kind.leave { background: var(--teal-soft); color: var(--teal-dark); }
+.holiday-kind.leave { background: var(--holiday-bg); color: var(--holiday-text); }
+.holiday-kind.common-leave {
+  background: var(--common-leave-bg);
+  color: var(--common-leave-text);
+}
 .holiday-kind.closure { background: #fef1e0; color: #a05a00; }
 .holiday-range { color: var(--muted); font-size: 9px; white-space: nowrap; }
 

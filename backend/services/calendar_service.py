@@ -36,8 +36,9 @@ def resolve_doctor_filter(
 
 
 def _holiday_for(holidays, day: date, doctor_id: str | None = None):
+    """Return the first holiday that actually blocks booking."""
     for holiday in holidays:
-        if holiday.covers(day, doctor_id):
+        if holiday.blocks_booking and holiday.covers(day, doctor_id):
             return holiday
     return None
 
@@ -93,7 +94,7 @@ def get_calendar(
     for event in events:
         by_day[event.start.date()].append(event)
 
-    redact = role == "patient"
+    redact = False  # patients have the same access as receptionists
     current = today()
 
     days: list[dict] = []
@@ -102,6 +103,26 @@ def get_calendar(
         active = [event for event in day_events if event.is_active]
         clinic_holiday = next(
             (holiday for holiday in holidays if holiday.scope == "CLINIC" and holiday.covers(day)),
+            None,
+        )
+        clinic_blocker = next(
+            (
+                holiday
+                for holiday in holidays
+                if holiday.scope == "CLINIC"
+                and holiday.blocks_booking
+                and holiday.covers(day)
+            ),
+            None,
+        )
+        common_leave = next(
+            (
+                holiday
+                for holiday in holidays
+                if holiday.scope == "CLINIC"
+                and holiday.type == "LEAVE"
+                and holiday.covers(day)
+            ),
             None,
         )
         doctor_holiday = None
@@ -114,7 +135,7 @@ def get_calendar(
                 ),
                 None,
             )
-        day_holiday = clinic_holiday or doctor_holiday
+        day_holiday = clinic_blocker or doctor_holiday or common_leave or clinic_holiday
 
         counts: dict = {
             "total": len(active),
@@ -160,7 +181,7 @@ def get_day(
 ) -> dict:
     doctor_id = resolve_doctor_filter(role, actor_doctor_id, doctor_id)
     grid = source.get_day_grid(day, doctor_id)
-    redact = role == "patient"
+    redact = False  # patients have the same access as receptionists
     if redact:
         for doctor_block in grid["doctors"]:
             for slot in doctor_block["slots"]:
@@ -238,6 +259,5 @@ def get_stats(
         "occupancy": round(booked / scheduled, 4) if scheduled else 0.0,
         "per_doctor": per_doctor,
     }
-    if role != "patient":
-        payload["emergency"] = sum(1 for event in events if event.emergency)
+    payload["emergency"] = sum(1 for event in events if event.emergency)
     return payload

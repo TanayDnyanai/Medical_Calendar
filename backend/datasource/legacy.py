@@ -503,6 +503,14 @@ class LegacyDataSource(DataSource):
             holiday = next(
                 (item for item in holidays if item.covers(day, doctor.id)), None
             )
+            blocking_holiday = next(
+                (
+                    item
+                    for item in holidays
+                    if item.blocks_booking and item.covers(day, doctor.id)
+                ),
+                None,
+            )
             weekday = day.weekday()
             windows = [
                 schedule for schedule in doctor.schedules if schedule.weekday == weekday
@@ -511,7 +519,7 @@ class LegacyDataSource(DataSource):
             for window in windows:
                 for slot_time in window.slots():
                     appointment = by_slot.get((doctor.id, slot_time))
-                    if holiday:
+                    if blocking_holiday:
                         state = "HOLIDAY"
                     elif appointment:
                         state = "BOOKED"
@@ -552,7 +560,9 @@ class LegacyDataSource(DataSource):
                 {
                     "doctor": doctor.to_dict(),
                     "scheduled": bool(windows),
-                    "holiday": holiday.to_dict() if holiday else None,
+                    "holiday": (blocking_holiday or holiday).to_dict()
+                    if (blocking_holiday or holiday)
+                    else None,
                     "slots": slots,
                 }
             )

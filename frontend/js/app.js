@@ -52,11 +52,15 @@ const state = {
 let toastTimer = null;
 let leaveModalOpen = false;
 
-const canEdit = () => state.role === "receptionist" || state.role === "admin";
+const canManageAppointments = () =>
+  state.role === "receptionist" || state.role === "admin" || state.role === "patient";
+
+// Patients and receptionists share the same appointment-management tasks.
+const canEdit = canManageAppointments;
 const canBook = () =>
-  canEdit() ||
-  (state.role === "patient" &&
-    Boolean(state.meta?.flags?.allow_patient_booking));
+  state.role === "patient"
+    ? Boolean(state.meta?.flags?.allow_patient_booking)
+    : canEdit();
 
 /* ============================================================
    Bootstrap
@@ -245,7 +249,11 @@ function renderView() {
 
 function renderSidebar() {
   const parts = [miniMonthHtml()];
-  if (state.role === "receptionist" || state.role === "admin") {
+  if (
+    state.role === "receptionist" ||
+    state.role === "admin" ||
+    state.role === "patient"
+  ) {
     parts.push(searchPanelHtml());
   }
   if (state.role === "doctor") parts.push(doctorLeavePanelHtml());
@@ -512,6 +520,9 @@ function holidayDisplayName(holiday) {
 }
 
 function holidayKind(holiday) {
+  if (holiday.scope === "CLINIC" && holiday.type === "LEAVE") {
+    return { label: "Common leave", className: "common-leave" };
+  }
   if (holiday.scope === "DOCTOR" && holiday.type === "LEAVE") {
     return { label: "Leave", className: "leave" };
   }
@@ -533,8 +544,10 @@ function holidayCardHtml(holiday) {
   const label = holidayDisplayName(holiday);
   const kind = holidayKind(holiday);
   const isLeave = holiday.scope === "DOCTOR" && holiday.type === "LEAVE";
+  const isCommonLeave = holiday.scope === "CLINIC" && holiday.type === "LEAVE";
+  const cardClass = isLeave ? " is-leave" : isCommonLeave ? " is-common-leave" : "";
 
-  return `<div class="holiday-card${isLeave ? " is-leave" : ""}" title="${u.escapeHtml(label)}">
+  return `<div class="holiday-card${cardClass}" title="${u.escapeHtml(label)}">
       <div class="holiday-date">
         <span class="holiday-day">${u.pad(start.getDate())}</span>
         <span class="holiday-month">${u.MONTHS_SHORT[start.getMonth()]}</span>
@@ -588,11 +601,17 @@ function holidayPanelHtml() {
       <div class="side-panel-body">
         <div class="holiday-list">${items}</div>
         <div class="inline-form holiday-form">
-          <label class="field-label" for="holidayDate">Closure date</label>
+          <label class="field-label" for="holidayDate">Date</label>
           <input type="date" id="holidayDate" value="${state.date}">
           <label class="field-label" for="holidayName">Name</label>
           <input id="holidayName" placeholder="e.g. Diwali" maxlength="120">
-          <button class="btn holiday-add-btn" id="addHolidayBtn">Add closure</button>
+          <label class="field-label" for="holidayType">Type</label>
+          <select id="holidayType">
+            <option value="PUBLIC_HOLIDAY">Public holiday</option>
+            <option value="CLOSED">Clinic closure</option>
+            <option value="LEAVE">Common leave (booking allowed)</option>
+          </select>
+          <button class="btn holiday-add-btn" id="addHolidayBtn">Add entry</button>
         </div>
       </div>
     </div>`;
@@ -642,7 +661,7 @@ function bindSidebarEvents() {
 
   document.querySelectorAll("[data-holiday-delete]").forEach((node) => {
     node.addEventListener("click", async () => {
-      if (!confirm("Remove this closure?")) return;
+      if (!confirm("Remove this holiday or leave?")) return;
       try {
         await api.deleteHoliday(node.dataset.holidayDelete);
         toast("Closure removed", "success");
@@ -821,8 +840,6 @@ async function lookupPatient(phone) {
    ============================================================ */
 
 function openEventPopover(event, anchor) {
-  if (state.role === "patient") return;
-
   const popover = $("popover");
   const doctor = state.meta.doctors.find((item) => item.id === event.doctor_id);
   const status = String(event.status || "").toLowerCase();
@@ -1340,13 +1357,14 @@ async function removeDoctor(doctorId) {
 async function addHoliday() {
   const day = $("holidayDate")?.value;
   const name = $("holidayName")?.value.trim();
+  const type = $("holidayType")?.value || "PUBLIC_HOLIDAY";
   if (!day || !name) {
-    toast("Enter a date and a name for the closure.", "error");
+    toast("Enter a date and a name for this entry.", "error");
     return;
   }
   try {
-    await api.createHoliday({ date: day, name });
-    toast("Closure added", "success");
+    await api.createHoliday({ date: day, name, type });
+    toast(type === "LEAVE" ? "Common leave added" : "Closure added", "success");
     refresh();
   } catch (error) {
     toast(error.message, "error");

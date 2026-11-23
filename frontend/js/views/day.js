@@ -26,12 +26,17 @@ export function renderDay(root, ctx) {
   const headCells = doctors.map((block) => {
     const doctor = block.doctor;
     const holiday = block.holiday;
-    const leave = holiday && holiday.type === "LEAVE" ? holiday : null;
-    const sub = leave
+    const doctorLeave = holiday?.scope === "DOCTOR" && holiday.type === "LEAVE";
+    const commonLeave = holiday?.scope === "CLINIC" && holiday.type === "LEAVE";
+    const sub = doctorLeave
       ? `<span class="rh-leave">On leave</span>
-         <span class="rh-leave-reason" title="${escapeHtml(leave.name)}">${escapeHtml(leave.name)}</span>`
+         <span class="rh-leave-reason" title="${escapeHtml(holiday.name)}">${escapeHtml(holiday.name)}</span>`
+      : commonLeave
+      ? `<span class="rh-common-leave">Common leave</span>
+         <span class="rh-leave-reason" title="${escapeHtml(holiday.name)}">${escapeHtml(holiday.name)}</span>`
       : `${escapeHtml(doctor.specialization)}${holiday ? ` · ${escapeHtml(holiday.name)}` : ""}`;
-    return `<div class="res-head-cell${leave ? " on-leave" : ""}">
+    const headClass = doctorLeave ? " on-leave" : commonLeave ? " on-common-leave" : "";
+    return `<div class="res-head-cell${headClass}">
         <div class="rh-bar" style="background:${doctor.color}"></div>
         <span class="rh-name" title="${escapeHtml(doctor.full_name)}">${escapeHtml(doctor.full_name)}</span>
         <span class="rh-sub">${sub}</span>
@@ -51,8 +56,16 @@ export function renderDay(root, ctx) {
         continue;
       }
       if (slot.status === "HOLIDAY") {
-        const isLeave = block.holiday && block.holiday.type === "LEAVE";
-        cells.push(`<div class="res-cell holiday${isLeave ? " leave" : ""}"></div>`);
+        const isLeave =
+          block.holiday?.scope === "DOCTOR" && block.holiday.type === "LEAVE";
+        const isCommonLeave =
+          block.holiday?.scope === "CLINIC" && block.holiday.type === "LEAVE";
+        const holidayClass = isLeave
+          ? " leave"
+          : isCommonLeave
+          ? " common-leave"
+          : "";
+        cells.push(`<div class="res-cell holiday${holidayClass}"></div>`);
         continue;
       }
       if (slot.status === "BOOKED" && slot.appointment) {
@@ -61,14 +74,9 @@ export function renderDay(root, ctx) {
         const classes = ["res-event"];
         if (appointment.emergency) classes.push("emergency");
         if (!appointment.is_active) classes.push("cancelled");
-        if (ctx.isPatient) classes.push("patient-view");
-        const style = ctx.isPatient
-          ? ""
-          : `background:${tint(color)};border-left-color:${color};color:${shade(color)}`;
+        const style = `background:${tint(color)};border-left-color:${color};color:${shade(color)}`;
 
-        const inner = ctx.isPatient
-          ? `<span class="re-name">Busy</span>`
-          : `<span class="re-name">${escapeHtml(shortName(appointment.patient_name))}</span>
+        const inner = `<span class="re-name">${escapeHtml(shortName(appointment.patient_name))}</span>
              <span class="re-sub">${escapeHtml(appointment.reason || "")}${appointment.token_number ? ` · #${appointment.token_number}` : ""}</span>`;
 
         cells.push(`<div class="res-cell booked">

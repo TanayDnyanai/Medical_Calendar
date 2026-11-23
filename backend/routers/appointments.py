@@ -10,7 +10,7 @@ from pydantic import BaseModel, Field, field_validator
 from .. import config
 from ..datasource.base import DataSource
 from ..datasource.factory import get_data_source
-from ..deps import Actor, get_actor, require_staff
+from ..deps import Actor, get_actor
 from ..domain import Appointment, BookingError
 from ..services import booking_service
 
@@ -82,20 +82,22 @@ class CancelRequest(BaseModel):
 def _can_view(actor: Actor, appointment: Appointment) -> bool:
     if actor.role == "doctor":
         return appointment.doctor_id == actor.doctor_id
-    return actor.role in ("receptionist", "admin")
+    return actor.role in ("patient", "receptionist", "admin")
 
 
 def _ensure_visible(actor: Actor, appointment: Appointment | None) -> Appointment:
     if appointment is None:
         raise HTTPException(status_code=404, detail="Appointment not found.")
-    if actor.role == "patient":
-        raise HTTPException(
-            status_code=403,
-            detail="Patients can only view their own appointments via the patient endpoint.",
-        )
     if not _can_view(actor, appointment):
         raise HTTPException(status_code=403, detail="Not allowed for this role.")
     return appointment
+
+
+def _require_booking_manager(actor: Actor) -> None:
+    if not actor.is_booking_manager:
+        raise HTTPException(
+            status_code=403, detail="This role cannot manage appointments."
+        )
 
 
 @router.get("/appointments/{appointment_id}")
@@ -148,7 +150,7 @@ def patch_appointment(
     actor: Actor = Depends(get_actor),
     source: DataSource = Depends(get_data_source),
 ) -> dict:
-    require_staff(actor)
+    _require_booking_manager(actor)
 
     if payload.date or payload.time:
         if not (payload.date and payload.time):
@@ -191,7 +193,7 @@ def cancel_appointment(
     actor: Actor = Depends(get_actor),
     source: DataSource = Depends(get_data_source),
 ) -> dict:
-    require_staff(actor)
+    _require_booking_manager(actor)
     return source.cancel_appointment(
         appointment_id, reason=payload.reason, actor=actor.label
     ).to_dict()
@@ -206,7 +208,7 @@ def mark_no_show(
     appointment = source.get_appointment(appointment_id)
     if appointment is None:
         raise HTTPException(status_code=404, detail="Appointment not found.")
-    allowed = actor.is_staff or (
+    allowed = actor.is_booking_manager or (
         actor.role == "doctor"
         and config.ALLOW_DOCTOR_STATUS_UPDATES
         and appointment.doctor_id == actor.doctor_id
@@ -225,7 +227,7 @@ def check_in(
     appointment = source.get_appointment(appointment_id)
     if appointment is None:
         raise HTTPException(status_code=404, detail="Appointment not found.")
-    allowed = actor.is_staff or (
+    allowed = actor.is_booking_manager or (
         actor.role == "doctor"
         and config.ALLOW_DOCTOR_STATUS_UPDATES
         and appointment.doctor_id == actor.doctor_id
