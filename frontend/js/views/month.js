@@ -32,8 +32,7 @@ export function renderMonth(root, ctx) {
     if (out) classes.push("out");
     if (weekend) classes.push("weekend");
     if (day.is_today) classes.push("today");
-    const commonLeave =
-      day.holiday?.scope === "CLINIC" && day.holiday.type === "LEAVE";
+    const commonLeave = day.holiday?.scope === "CLINIC";
     if (day.is_holiday) classes.push(commonLeave ? "common-leave" : "holiday");
 
     const holidayTag = day.holiday

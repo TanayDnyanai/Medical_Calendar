@@ -27,7 +27,7 @@ export function renderDay(root, ctx) {
     const doctor = block.doctor;
     const holiday = block.holiday;
     const doctorLeave = holiday?.scope === "DOCTOR" && holiday.type === "LEAVE";
-    const commonLeave = holiday?.scope === "CLINIC" && holiday.type === "LEAVE";
+    const commonLeave = holiday?.scope === "CLINIC";
     const sub = doctorLeave
       ? `<span class="rh-leave">On leave</span>
          <span class="rh-leave-reason" title="${escapeHtml(holiday.name)}">${escapeHtml(holiday.name)}</span>`
@@ -58,8 +58,7 @@ export function renderDay(root, ctx) {
       if (slot.status === "HOLIDAY") {
         const isLeave =
           block.holiday?.scope === "DOCTOR" && block.holiday.type === "LEAVE";
-        const isCommonLeave =
-          block.holiday?.scope === "CLINIC" && block.holiday.type === "LEAVE";
+        const isCommonLeave = block.holiday?.scope === "CLINIC";
         const holidayClass = isLeave
           ? " leave"
           : isCommonLeave

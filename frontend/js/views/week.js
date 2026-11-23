@@ -108,8 +108,7 @@ export function renderWeek(root, ctx) {
     const date = parseISO(day.date);
     const classes = ["week-day-head"];
     if (day.is_today) classes.push("today");
-    const commonLeave =
-      day.holiday?.scope === "CLINIC" && day.holiday.type === "LEAVE";
+    const commonLeave = day.holiday?.scope === "CLINIC";
     if (day.is_holiday) classes.push(commonLeave ? "common-leave" : "holiday");
     const index = (date.getDay() + 6) % 7;
     return `<div class="${classes.join(" ")}">
@@ -160,8 +159,7 @@ export function renderWeek(root, ctx) {
 
     const classes = ["day-col"];
     if (day.is_today) classes.push("today");
-    const commonLeave =
-      day.holiday?.scope === "CLINIC" && day.holiday.type === "LEAVE";
+    const commonLeave = day.holiday?.scope === "CLINIC";
     if (day.is_holiday) classes.push(commonLeave ? "common-leave" : "holiday");
 
     return `<div class="${classes.join(" ")}" style="height:${height}px">

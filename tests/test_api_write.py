@@ -58,23 +58,41 @@ def test_patients_can_book(client, open_day):
     assert response.json()["patient_phone"] == "9000000001"
 
 
-def test_holiday_blocks_booking(client, open_day):
-    holiday = client.post(
-        "/api/holidays",
-        json={
-            "date": open_day.isoformat(),
-            "name": "Test Closure",
-            "type": "CLOSED",
-        },
-        headers=headers("admin"),
+def test_clinic_wide_holidays_allow_booking(client, open_day):
+    entries = (
+        ("PUBLIC_HOLIDAY", "Test Public Holiday", "09:00", "9000000021"),
+        ("CLOSED", "Test Closure", "09:30", "9000000022"),
+        ("LEAVE", "Test Common Leave", "10:00", "9000000023"),
     )
-    assert holiday.status_code == 201, holiday.text
+    for holiday_type, name, time, phone in entries:
+        holiday = client.post(
+            "/api/holidays",
+            json={
+                "date": open_day.isoformat(),
+                "name": name,
+                "type": holiday_type,
+            },
+            headers=headers("admin"),
+        )
+        assert holiday.status_code == 201, holiday.text
 
-    response = client.post(
-        "/api/appointments", json=_payload(open_day), headers=headers("receptionist")
+        response = client.post(
+            "/api/appointments",
+            json=_payload(open_day, time=time, phone=phone),
+            headers=headers("receptionist"),
+        )
+        assert response.status_code == 201, response.text
+
+    grid = client.get(
+        "/api/day-grid",
+        params={"date": open_day.isoformat(), "doctor_id": DOCTOR},
+        headers=headers("receptionist"),
+    ).json()
+    assert grid["doctors"][0]["holiday"]["scope"] == "CLINIC"
+    assert any(
+        slot["time"] == "10:30" and slot["status"] == "AVAILABLE"
+        for slot in grid["doctors"][0]["slots"]
     )
-    assert response.status_code == 409
-    assert response.json()["code"] == "holiday"
 
 
 def test_reschedule_moves_the_appointment(client, open_day):

@@ -520,8 +520,14 @@ function holidayDisplayName(holiday) {
 }
 
 function holidayKind(holiday) {
-  if (holiday.scope === "CLINIC" && holiday.type === "LEAVE") {
-    return { label: "Common leave", className: "common-leave" };
+  if (holiday.scope === "CLINIC") {
+    const label =
+      holiday.type === "LEAVE"
+        ? "Common leave"
+        : holiday.type === "CLOSED"
+        ? "Closure"
+        : "Public holiday";
+    return { label, className: "common-leave" };
   }
   if (holiday.scope === "DOCTOR" && holiday.type === "LEAVE") {
     return { label: "Leave", className: "leave" };
@@ -544,7 +550,7 @@ function holidayCardHtml(holiday) {
   const label = holidayDisplayName(holiday);
   const kind = holidayKind(holiday);
   const isLeave = holiday.scope === "DOCTOR" && holiday.type === "LEAVE";
-  const isCommonLeave = holiday.scope === "CLINIC" && holiday.type === "LEAVE";
+  const isCommonLeave = holiday.scope === "CLINIC";
   const cardClass = isLeave ? " is-leave" : isCommonLeave ? " is-common-leave" : "";
 
   return `<div class="holiday-card${cardClass}" title="${u.escapeHtml(label)}">

@@ -105,26 +105,6 @@ def get_calendar(
             (holiday for holiday in holidays if holiday.scope == "CLINIC" and holiday.covers(day)),
             None,
         )
-        clinic_blocker = next(
-            (
-                holiday
-                for holiday in holidays
-                if holiday.scope == "CLINIC"
-                and holiday.blocks_booking
-                and holiday.covers(day)
-            ),
-            None,
-        )
-        common_leave = next(
-            (
-                holiday
-                for holiday in holidays
-                if holiday.scope == "CLINIC"
-                and holiday.type == "LEAVE"
-                and holiday.covers(day)
-            ),
-            None,
-        )
         doctor_holiday = None
         if doctor_id:
             doctor_holiday = next(
@@ -135,7 +115,7 @@ def get_calendar(
                 ),
                 None,
             )
-        day_holiday = clinic_blocker or doctor_holiday or common_leave or clinic_holiday
+        day_holiday = doctor_holiday or clinic_holiday
 
         counts: dict = {
             "total": len(active),
