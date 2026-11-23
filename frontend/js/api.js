@@ -37,6 +37,7 @@ async function request(path, { method = "GET", body } = {}) {
     const error = new Error(payload.detail || `Request failed (${response.status})`);
     error.code = payload.code;
     error.status = response.status;
+    error.payload = payload;
     throw error;
   }
   return payload;
@@ -83,6 +84,20 @@ export const api = {
     request(`/api/patients/${encodeURIComponent(phone)}/appointments`),
 
   createHoliday: (body) => request("/api/holidays", { method: "POST", body }),
+
+  holidays: (start, end) =>
+    request(`/api/holidays${qs({ start, end })}`),
+
+  leaveConflicts: (date) =>
+    request(`/api/doctor/leave/conflicts${qs({ date })}`),
+
+  createLeave: (body) =>
+    request("/api/doctor/leave", { method: "POST", body }),
+
+  deleteLeave: (id) =>
+    request(`/api/doctor/leave/${encodeURIComponent(id)}`, {
+      method: "DELETE",
+    }),
 
   deleteHoliday: (id) =>
     request(`/api/holidays/${encodeURIComponent(id)}`, { method: "DELETE" }),

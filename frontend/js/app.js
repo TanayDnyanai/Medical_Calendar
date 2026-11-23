@@ -46,6 +46,7 @@ const state = {
   searchValue: "",
   specializationFilter: "All",
   searchHistory: [],
+  myLeaves: [],
 };
 
 let toastTimer = null;
@@ -123,12 +124,29 @@ async function refresh() {
   $("view").innerHTML = `<div class="loading"><div class="spinner"></div></div>`;
 
   try {
-    const [data, stats] = await Promise.all([
+    const leaveEnd = u.iso(u.addDays(u.parseISO(state.meta.today), 365));
+    const leaveRequest =
+      state.role === "doctor"
+        ? api.holidays(state.meta.today, leaveEnd)
+        : Promise.resolve(null);
+    const [data, stats, leaveData] = await Promise.all([
       api.calendar(from, to, doctorParam ? { doctor_id: doctorParam } : {}),
       api.stats(from, to, doctorParam),
+      leaveRequest,
     ]);
     state.data = data;
     state.stats = stats;
+    state.myLeaves =
+      state.role === "doctor"
+        ? (leaveData?.holidays || [])
+            .filter(
+              (holiday) =>
+                holiday.scope === "DOCTOR" &&
+                holiday.type === "LEAVE" &&
+                holiday.doctor_id === state.doctorId
+            )
+            .sort((a, b) => a.date.localeCompare(b.date))
+        : [];
     state.grid =
       state.view === "day"
         ? await api.dayGrid(state.date, doctorParam)
@@ -220,7 +238,11 @@ function renderView() {
    ============================================================ */
 
 function renderSidebar() {
-  const parts = [miniMonthHtml(), doctorListHtml()];
+  const parts = [miniMonthHtml()];
+  if (state.role === "receptionist" || state.role === "admin") {
+    parts.push(searchPanelHtml());
+  }
+  if (state.role === "doctor") parts.push(doctorLeavePanelHtml());
   if (state.role === "patient") parts.push(patientCardHtml());
   if (state.role === "admin") {
     parts.push(doctorAdminHtml());
@@ -288,78 +310,48 @@ function searchContainerHtml() {
     </div>`;
 }
 
-function perDoctorMap() {
-  return new Map(
-    (state.stats?.per_doctor || []).map((item) => [item.doctor_id, item])
-  );
-}
-
-function allDoctorsRowHtml() {
-  return `<button class="doctor-row ${state.doctorId ? "" : "active"}" data-doctor-filter="">
-      <span class="swatch" style="background:#dadce0"></span>
-      <span class="doc-name">All doctors</span>
-      <span class="doc-count">${state.stats?.total_appointments ?? 0}</span>
-    </button>`;
-}
-
-function doctorRowHtml(doctor, perDoctor) {
-  const isActive = state.doctorId === doctor.id;
-  const perItem = perDoctor.get(doctor.id);
-  const count = perItem ? `${perItem.booked}/${perItem.scheduled}` : "";
-  return `<button class="doctor-row ${isActive ? "active" : ""}" data-doctor-filter="${doctor.id}">
-      <span class="swatch" style="background:${doctor.color}"></span>
-      <span class="doc-name" title="${u.escapeHtml(doctor.full_name)}">${u.escapeHtml(doctor.full_name)}</span>
-      <span class="doc-count">${count}</span>
-    </button>`;
-}
-
-function emptySearchHtml() {
-  const q = state.searchValue
-    ? `“${u.escapeHtml(state.searchValue)}”`
-    : "the current filter";
-  return `<div class="empty-note">No doctors match ${q}.</div>`;
-}
-
-function doctorListHtml() {
-  const showSearch = state.role === "receptionist" || state.role === "admin";
-  const perDoctor = perDoctorMap();
-  const doctors = filteredDoctors();
-  const rows = [];
-
-  if (state.role !== "doctor") rows.push(allDoctorsRowHtml());
-  rows.push(...doctors.map((doctor) => doctorRowHtml(doctor, perDoctor)));
-  if (!doctors.length) rows.push(emptySearchHtml());
-
+function searchPanelHtml() {
   return `<div class="doctor-panel">
       <h3 class="section-title">Doctors</h3>
-      ${showSearch ? searchContainerHtml() : ""}
-      <div class="doctor-list" id="doctorListBody">${rows.join("")}</div>
+      ${searchContainerHtml()}
     </div>`;
 }
 
-function renderDoctorList() {
-  const body = $("doctorListBody");
-  if (!body) return;
-  const perDoctor = perDoctorMap();
-  const doctors = filteredDoctors();
-  const rows = [];
-  if (state.role !== "doctor") rows.push(allDoctorsRowHtml());
-  rows.push(...doctors.map((doctor) => doctorRowHtml(doctor, perDoctor)));
-  if (!doctors.length) rows.push(emptySearchHtml());
-  body.innerHTML = rows.join("");
-  bindDoctorRows();
-  renderSearchDropdown();
+function leaveRowHtml(leave) {
+  const dateLabel = leave.date.slice(5);
+  const endLabel =
+    leave.end_date && leave.end_date !== leave.date
+      ? ` – ${leave.end_date.slice(5)}`
+      : "";
+  return `<div class="holiday-item leave-item">
+      <span class="h-date">${dateLabel}${endLabel}</span>
+      <span class="h-name" title="${u.escapeHtml(leave.name)}">${u.escapeHtml(leave.name)}</span>
+      <button data-leave-delete="${leave.id}" title="Cancel leave">✕</button>
+    </div>`;
 }
 
-function bindDoctorRows() {
-  document.querySelectorAll("[data-doctor-filter]").forEach((node) => {
-    node.addEventListener("click", () => {
-      if (state.role === "doctor") return;
-      state.doctorId = node.dataset.doctorFilter || null;
-      closeSearchDropdown();
-      refresh();
-    });
-  });
+function doctorLeavePanelHtml() {
+  const today = state.meta.today;
+  const selected = state.date && state.date >= today ? state.date : today;
+  const leaves = (state.myLeaves || []).filter((leave) => leave.date >= today);
+  const items = leaves.length
+    ? leaves.map(leaveRowHtml).join("")
+    : `<div class="empty-note">No upcoming leave.</div>`;
+
+  return `<div class="panel leave-panel">
+      <h3 class="section-title">My leave</h3>
+      <div class="inline-form">
+        <label class="leave-label" for="leaveDate">Leave date</label>
+        <input type="date" id="leaveDate" min="${today}" value="${selected}">
+        <label class="leave-label" for="leaveReason">Reason</label>
+        <input id="leaveReason" placeholder="Reason for leave" maxlength="120">
+        <button class="btn" id="applyLeaveBtn">Apply for leave</button>
+      </div>
+      <div class="leave-list">
+        <div class="leave-subhead">Upcoming</div>
+        ${items}
+      </div>
+    </div>`;
 }
 
 function patientCardHtml() {
@@ -406,17 +398,27 @@ function doctorAdminHtml() {
     </div>`;
 }
 
+function holidayDisplayName(holiday) {
+  if (holiday.scope !== "DOCTOR") return holiday.name;
+  const doctor = state.meta.doctors.find((item) => item.id === holiday.doctor_id);
+  const who = doctor?.full_name || holiday.doctor_id || "Doctor";
+  return holiday.type === "LEAVE"
+    ? `Leave · ${who} · ${holiday.name}`
+    : `${who} · ${holiday.name}`;
+}
+
 function holidayPanelHtml() {
   const holidays = state.data?.holidays || [];
   const items = holidays.length
     ? holidays
-        .map(
-          (holiday) => `<div class="holiday-item">
+        .map((holiday) => {
+          const label = holidayDisplayName(holiday);
+          return `<div class="holiday-item">
             <span class="h-date">${holiday.date.slice(5)}</span>
-            <span class="h-name" title="${u.escapeHtml(holiday.name)}">${u.escapeHtml(holiday.name)}</span>
+            <span class="h-name" title="${u.escapeHtml(label)}">${u.escapeHtml(label)}</span>
             <button data-holiday-delete="${holiday.id}" title="Remove">✕</button>
-          </div>`
-        )
+          </div>`;
+        })
         .join("")
     : `<div class="empty-note">No holidays in this range.</div>`;
 
@@ -452,8 +454,13 @@ function bindSidebarEvents() {
     });
   });
 
-  bindDoctorRows();
   bindSearchEvents();
+
+  $("applyLeaveBtn")?.addEventListener("click", applyLeave);
+
+  document.querySelectorAll("[data-leave-delete]").forEach((node) => {
+    node.addEventListener("click", () => removeLeave(node.dataset.leaveDelete));
+  });
 
   $("patientLookupBtn")?.addEventListener("click", () => {
     const phone = ($("patientPhone")?.value || "").trim();
@@ -484,6 +491,96 @@ function bindSidebarEvents() {
       }
     });
   });
+}
+
+/* ============================================================
+   Doctor leave
+   ============================================================ */
+
+async function applyLeave() {
+  const dateInput = $("leaveDate");
+  const reasonInput = $("leaveReason");
+  const day = dateInput?.value || "";
+  const reason = (reasonInput?.value || "").trim();
+
+  if (!day) {
+    toast("Choose a leave date.", "error");
+    return;
+  }
+  if (day < state.meta.today) {
+    toast("Leave cannot be applied for a past date.", "error");
+    return;
+  }
+  if (!reason) {
+    toast("Enter a reason for the leave.", "error");
+    reasonInput?.focus();
+    return;
+  }
+
+  let conflicts = 0;
+  try {
+    const preview = await api.leaveConflicts(day);
+    conflicts = preview.count || 0;
+  } catch (error) {
+    toast(error.message, "error");
+    return;
+  }
+
+  const dateLabel = u.fmtRange("day", u.parseISO(day));
+  const conflictNote = conflicts
+    ? `\n\n${conflicts} appointment(s) are already booked on this day. They will NOT be cancelled.`
+    : "";
+  const question = `Apply leave for ${dateLabel}?\n\nReason: ${reason}${conflictNote}\n\nThis day will be blocked for new appointments.`;
+  if (!confirm(question)) return;
+
+  try {
+    await api.createLeave({
+      date: day,
+      reason,
+      confirm_conflicts: conflicts > 0,
+    });
+    toast("Leave applied", "success");
+    if (reasonInput) reasonInput.value = "";
+    await refresh();
+  } catch (error) {
+    if (error.code === "leave_conflicts") {
+      const count = error.payload?.conflicts ?? 0;
+      const retry = confirm(
+        `${count} appointment(s) are already booked on ${dateLabel}. They will NOT be cancelled.\n\nApply the leave anyway?`
+      );
+      if (!retry) return;
+      try {
+        await api.createLeave({
+          date: day,
+          reason,
+          confirm_conflicts: true,
+        });
+        toast("Leave applied", "success");
+        await refresh();
+      } catch (retryError) {
+        toast(retryError.message, "error");
+      }
+      return;
+    }
+    toast(error.message, "error");
+  }
+}
+
+async function removeLeave(id) {
+  if (
+    !confirm(
+      "Cancel this leave? The day will become available for appointments again."
+    )
+  ) {
+    return;
+  }
+  try {
+    await api.deleteLeave(id);
+    toast("Leave cancelled", "success");
+    await refresh();
+  } catch (error) {
+    toast(error.message, "error");
+  }
 }
 
 /* ============================================================
@@ -1155,8 +1252,16 @@ function handleDoctorSearch() {
   const input = $("doctorSearch");
   if (!input) return;
   state.searchValue = input.value;
-  renderDoctorList();
   openSearchDropdown();
+}
+
+function allDoctorsDropdownItem() {
+  return `<button type="button" class="dropdown-item all-doctors${
+    state.doctorId ? "" : " active"
+  }" data-result-all>
+      <span class="swatch" style="background:#dadce0"></span>
+      <span class="result-name">All doctors</span>
+    </button>`;
 }
 
 function renderSearchDropdown() {
@@ -1166,45 +1271,48 @@ function renderSearchDropdown() {
 
   if (!query) {
     const recent = loadRecentSearches();
-    if (!recent.length) {
-      dropdown.innerHTML = `<div class="dropdown-empty">No recent searches yet.</div>`;
-      return;
-    }
-    dropdown.innerHTML = `<div class="dropdown-header">
-        <span class="recent-label">Recent</span>
-        <button type="button" class="clear-btn" data-clear-recent>Clear</button>
-      </div>
-      <div class="dropdown-list">
-        ${recent
-          .map(
-            (term) => `<button type="button" class="dropdown-item" data-recent="${u.escapeHtml(term)}">
-              <span class="recent-icon">↺</span>
-              <span class="result-name">${u.escapeHtml(term)}</span>
-            </button>`
-          )
-          .join("")}
-      </div>`;
+    const recentHtml = recent.length
+      ? `<div class="dropdown-header">
+          <span class="recent-label">Recent</span>
+          <button type="button" class="clear-btn" data-clear-recent>Clear</button>
+        </div>
+        <div class="dropdown-list">
+          ${recent
+            .map(
+              (term) => `<button type="button" class="dropdown-item" data-recent="${u.escapeHtml(term)}">
+                <span class="recent-icon">↺</span>
+                <span class="result-name">${u.escapeHtml(term)}</span>
+              </button>`
+            )
+            .join("")}
+        </div>`
+      : `<div class="dropdown-empty">No recent searches yet.</div>`;
+
+    dropdown.innerHTML = `<div class="dropdown-header"><span class="recent-label">Doctors</span></div>
+      <div class="dropdown-list">${allDoctorsDropdownItem()}</div>
+      ${recentHtml}`;
     return;
   }
 
   const results = filteredDoctors().slice(0, 8);
-  if (!results.length) {
-    dropdown.innerHTML = `<div class="dropdown-empty">No doctors found.</div>`;
-    return;
-  }
+  const resultsHtml = results.length
+    ? `<div class="dropdown-list">
+        ${allDoctorsDropdownItem()}
+        ${results
+          .map(
+            (doctor) => `<button type="button" class="dropdown-item" data-result="${doctor.id}">
+              <span class="swatch" style="background:${doctor.color}"></span>
+              <span class="result-name">${u.escapeHtml(doctor.full_name)}</span>
+              <span class="result-spec">${u.escapeHtml(doctor.specialization)}</span>
+            </button>`
+          )
+          .join("")}
+      </div>`
+    : `<div class="dropdown-list">${allDoctorsDropdownItem()}</div>
+       <div class="dropdown-empty">No doctors found.</div>`;
 
   dropdown.innerHTML = `<div class="dropdown-header"><span class="recent-label">Doctors</span></div>
-    <div class="dropdown-list">
-      ${results
-        .map(
-          (doctor) => `<button type="button" class="dropdown-item" data-result="${doctor.id}">
-            <span class="swatch" style="background:${doctor.color}"></span>
-            <span class="result-name">${u.escapeHtml(doctor.full_name)}</span>
-            <span class="result-spec">${u.escapeHtml(doctor.specialization)}</span>
-          </button>`
-        )
-        .join("")}
-    </div>`;
+    ${resultsHtml}`;
 }
 
 function openSearchDropdown() {
@@ -1222,9 +1330,11 @@ function closeSearchDropdown() {
 function selectRecentSearch(term) {
   state.searchValue = term;
   const input = $("doctorSearch");
-  if (input) input.value = term;
-  renderDoctorList();
-  closeSearchDropdown();
+  if (input) {
+    input.value = term;
+    input.focus();
+  }
+  openSearchDropdown();
 }
 
 function clearRecentSearches() {
@@ -1236,6 +1346,15 @@ function clearRecentSearches() {
 function chooseDoctor(doctor) {
   saveRecentSearch(doctor.full_name);
   state.doctorId = doctor.id;
+  state.searchValue = "";
+  const input = $("doctorSearch");
+  if (input) input.value = "";
+  closeSearchDropdown();
+  refresh();
+}
+
+function chooseAllDoctors() {
+  state.doctorId = null;
   state.searchValue = "";
   const input = $("doctorSearch");
   if (input) input.value = "";
@@ -1269,7 +1388,7 @@ function selectSpecialization(value) {
   if (menu) menu.hidden = true;
   const btn = $("specializationFilterBtn");
   if (btn) btn.classList.toggle("active", state.specializationFilter !== "All");
-  renderDoctorList();
+  openSearchDropdown();
 }
 
 function bindSearchEvents() {
@@ -1294,6 +1413,11 @@ function bindSearchEvents() {
     dropdown.addEventListener("click", (event) => {
       if (event.target.closest("[data-clear-recent]")) {
         clearRecentSearches();
+        return;
+      }
+      const all = event.target.closest("[data-result-all]");
+      if (all) {
+        chooseAllDoctors();
         return;
       }
       const recent = event.target.closest("[data-recent]");

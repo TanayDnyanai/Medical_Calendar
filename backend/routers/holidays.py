@@ -5,12 +5,14 @@ from __future__ import annotations
 from datetime import date as date_type
 
 from fastapi import APIRouter, Depends, HTTPException
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
 from ..datasource.base import DataSource
 from ..datasource.factory import get_data_source
 from ..deps import Actor, get_actor, require_admin
 from ..domain import HOLIDAY_TYPES
+from ..services.calendar_service import today
 
 router = APIRouter(prefix="/api", tags=["holidays"])
 
@@ -24,10 +26,31 @@ class HolidayCreate(BaseModel):
     type: str = Field(default="PUBLIC_HOLIDAY", max_length=30)
 
 
+class LeaveCreate(BaseModel):
+    date: date_type
+    reason: str = Field(min_length=1, max_length=120)
+    confirm_conflicts: bool = False
+
+
+def _require_doctor(actor: Actor) -> str:
+    if actor.role != "doctor" or not actor.doctor_id:
+        raise HTTPException(
+            status_code=403,
+            detail="Only a doctor can manage their own leave.",
+        )
+    return actor.doctor_id
+
+
+def _active_appointment_count(source: DataSource, doctor_id: str, day: date_type) -> int:
+    return sum(
+        1 for event in source.list_events(day, day, doctor_id) if event.is_active
+    )
+
+
 @router.get("/holidays")
 def list_holidays(
-    start: date | None = None,
-    end: date | None = None,
+    start: date_type | None = None,
+    end: date_type | None = None,
     actor: Actor = Depends(get_actor),
     source: DataSource = Depends(get_data_source),
 ) -> dict:
@@ -80,4 +103,95 @@ def delete_holiday(
     require_admin(actor)
     if not source.delete_holiday(holiday_id, actor=actor.label):
         raise HTTPException(status_code=404, detail="Holiday not found.")
+    return {"deleted": True, "id": holiday_id}
+
+
+# --- Doctor self-service leave --------------------------------------------
+
+
+@router.get("/doctor/leave/conflicts")
+def leave_conflicts(
+    date: date_type,
+    actor: Actor = Depends(get_actor),
+    source: DataSource = Depends(get_data_source),
+) -> dict:
+    """Preview how many active appointments a leave day would overlap."""
+    doctor_id = _require_doctor(actor)
+    return {
+        "date": date.isoformat(),
+        "count": _active_appointment_count(source, doctor_id, date),
+    }
+
+
+@router.post("/doctor/leave", status_code=201, response_model=None)
+def apply_leave(
+    payload: LeaveCreate,
+    actor: Actor = Depends(get_actor),
+    source: DataSource = Depends(get_data_source),
+):
+    doctor_id = _require_doctor(actor)
+    day = payload.date
+
+    if day < today():
+        raise HTTPException(
+            status_code=400, detail="Leave cannot be applied for a past date."
+        )
+
+    reason = payload.reason.strip()
+    if not reason:
+        raise HTTPException(status_code=400, detail="A reason is required.")
+
+    for holiday in source.list_holidays(day, day):
+        if (
+            holiday.scope == "DOCTOR"
+            and holiday.doctor_id == doctor_id
+            and holiday.type == "LEAVE"
+            and holiday.covers(day, doctor_id)
+        ):
+            raise HTTPException(
+                status_code=409, detail="You already have leave on this day."
+            )
+
+    conflicts = _active_appointment_count(source, doctor_id, day)
+    if conflicts and not payload.confirm_conflicts:
+        return JSONResponse(
+            status_code=409,
+            content={
+                "detail": (
+                    f"{conflicts} appointment(s) are already booked on "
+                    f"{day.strftime('%d %b %Y')}. They will not be cancelled."
+                ),
+                "code": "leave_conflicts",
+                "conflicts": conflicts,
+            },
+        )
+
+    holiday = source.create_holiday(
+        day=day,
+        name=reason,
+        scope="DOCTOR",
+        doctor_id=doctor_id,
+        holiday_type="LEAVE",
+        actor=actor.label,
+    )
+    return {"leave": holiday.to_dict(), "conflicts": conflicts}
+
+
+@router.delete("/doctor/leave/{holiday_id}")
+def cancel_leave(
+    holiday_id: str,
+    actor: Actor = Depends(get_actor),
+    source: DataSource = Depends(get_data_source),
+) -> dict:
+    doctor_id = _require_doctor(actor)
+    holiday = source.get_holiday(holiday_id)
+    if (
+        holiday is None
+        or holiday.scope != "DOCTOR"
+        or holiday.type != "LEAVE"
+        or holiday.doctor_id != doctor_id
+    ):
+        raise HTTPException(status_code=404, detail="Leave not found.")
+
+    source.delete_holiday(holiday_id, actor=actor.label)
     return {"deleted": True, "id": holiday_id}

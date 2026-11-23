@@ -104,6 +104,17 @@ def get_calendar(
             (holiday for holiday in holidays if holiday.scope == "CLINIC" and holiday.covers(day)),
             None,
         )
+        doctor_holiday = None
+        if doctor_id:
+            doctor_holiday = next(
+                (
+                    holiday
+                    for holiday in holidays
+                    if holiday.scope == "DOCTOR" and holiday.covers(day, doctor_id)
+                ),
+                None,
+            )
+        day_holiday = clinic_holiday or doctor_holiday
 
         counts: dict = {
             "total": len(active),
@@ -121,8 +132,8 @@ def get_calendar(
                 "date": day.isoformat(),
                 "weekday": day.weekday(),
                 "is_today": day == current,
-                "is_holiday": clinic_holiday is not None,
-                "holiday": clinic_holiday.to_dict() if clinic_holiday else None,
+                "is_holiday": day_holiday is not None,
+                "holiday": day_holiday.to_dict() if day_holiday else None,
                 "counts": counts,
                 "events": [event.to_dict(redact=redact) for event in day_events],
             }

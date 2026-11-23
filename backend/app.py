@@ -105,6 +105,7 @@ def api_index() -> dict:
             "/api/appointments",
             "/api/patients/{phone}/appointments",
             "/api/holidays",
+            "/api/doctor/leave",
             "/api/admin/doctors",
         ],
     }

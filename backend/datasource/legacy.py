@@ -824,6 +824,32 @@ class LegacyDataSource(DataSource):
             for row in rows
         ]
 
+    def get_holiday(self, holiday_id: str) -> Holiday | None:
+        try:
+            identifier = int(holiday_id)
+        except (TypeError, ValueError):
+            return None
+        with self._connect() as conn:
+            row = conn.execute(
+                """
+                SELECT id, scope, doctor_key, holiday_date, end_date, name, type
+                FROM cal_holidays
+                WHERE id = ?
+                """,
+                (identifier,),
+            ).fetchone()
+        if row is None:
+            return None
+        return Holiday(
+            id=str(row["id"]),
+            date=date.fromisoformat(row["holiday_date"]),
+            end_date=date.fromisoformat(row["end_date"]) if row["end_date"] else None,
+            name=row["name"],
+            scope=row["scope"],
+            doctor_id=row["doctor_key"],
+            type=row["type"],
+        )
+
     def create_holiday(
         self,
         *,

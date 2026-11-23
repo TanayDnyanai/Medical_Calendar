@@ -110,6 +110,10 @@ class DataSource(ABC):
         ...
 
     @abstractmethod
+    def get_holiday(self, holiday_id: str) -> Holiday | None:
+        ...
+
+    @abstractmethod
     def create_holiday(
         self,
         *,

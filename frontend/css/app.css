@@ -785,6 +785,24 @@ select:focus, input:focus, textarea:focus {
 .inline-form .row { display: flex; gap: 6px; }
 .inline-form .row input { flex: 1; min-width: 0; }
 
+.leave-panel .inline-form { margin-top: 4px; }
+.leave-panel .leave-label {
+  color: var(--muted);
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.4px;
+  text-transform: uppercase;
+}
+.leave-list { margin-top: 12px; }
+.leave-subhead {
+  color: var(--muted);
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.4px;
+  margin-bottom: 2px;
+  text-transform: uppercase;
+}
+
 .appt-card {
   border: 1px solid var(--line);
   border-radius: 6px;
@@ -1121,6 +1139,11 @@ details[open] > summary { margin-bottom: 4px; color: var(--text); }
 .dropdown-item:focus-visible {
   background: var(--bg-hover);
   outline: none;
+}
+
+.dropdown-item.active {
+  background: var(--blue-soft);
+  color: var(--blue-dark);
 }
 
 .dropdown-item .swatch {
