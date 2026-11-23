@@ -219,7 +219,8 @@ button { cursor: pointer; }
   font-size: 12px;
 }
 
-select, input[type="date"], input[type="time"], input[type="text"], input[type="tel"], textarea {
+select, input[type="date"], input[type="time"], input[type="text"], input[type="tel"],
+.address-fields input, textarea {
   border: 1px solid var(--line);
   border-radius: 6px;
   padding: 7px 10px;
@@ -1377,6 +1378,10 @@ details[open] > summary { margin-bottom: 4px; color: var(--text); }
 .field input, .field select, .field textarea { width: 100%; }
 .field textarea { resize: vertical; min-height: 58px; }
 .req { color: var(--danger); font-weight: 700; margin-left: 1px; }
+.phone-hint { font-size: 10px; font-weight: 600; color: var(--muted); min-height: 13px; }
+.phone-hint.valid { color: var(--green); }
+.phone-hint.invalid { color: var(--danger); }
+.field input.invalid { border-color: var(--danger); }
 .optional {
   color: var(--muted);
   font-size: 9px;
@@ -1392,7 +1397,7 @@ details[open] > summary { margin-bottom: 4px; color: var(--text); }
   gap: 10px;
   margin: 0;
   padding: 12px;
-  border: 1px solid var(--line-soft);
+  border: 1px solid #cfe9e6;
   border-radius: 8px;
   background: var(--bg-alt);
 }

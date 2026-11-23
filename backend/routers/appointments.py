@@ -36,19 +36,27 @@ class AppointmentCreate(BaseModel):
     date: date_type
     time: str = Field(min_length=4, max_length=10)
     patient_name: str = Field(min_length=1, max_length=120)
-    patient_phone: str = Field(min_length=6, max_length=20)
+    patient_phone: str = Field(min_length=10, max_length=20)
     address: AddressInfo | None = None
     reason: str | None = Field(default=None, max_length=500)
     description: str | None = Field(default=None, max_length=1000)
     referred_by: str | None = Field(default=None, max_length=200)
     emergency: bool = False
 
-    @field_validator("patient_name", "patient_phone")
+    @field_validator("patient_name")
     @classmethod
-    def required_text(cls, value: str) -> str:
+    def required_name(cls, value: str) -> str:
         if not value.strip():
             raise ValueError("must not be blank")
         return value.strip()
+
+    @field_validator("patient_phone")
+    @classmethod
+    def ten_digit_phone(cls, value: str) -> str:
+        digits = "".join(char for char in value if char.isdigit())
+        if len(digits) != 10:
+            raise ValueError("phone number must be exactly 10 digits")
+        return digits
 
 
 class AppointmentPatch(BaseModel):

@@ -110,8 +110,12 @@ def book(
     phone = (patient_phone or "").strip()
     if not name:
         raise BookingError("Patient name is required.", code="invalid_patient")
-    if not phone:
-        raise BookingError("Patient phone number is required.", code="invalid_patient")
+    digits = "".join(char for char in phone if char.isdigit())
+    if len(digits) != 10:
+        raise BookingError(
+            "Phone number must be exactly 10 digits.", code="invalid_patient"
+        )
+    phone = digits
 
     doctor = source.get_doctor(doctor_id)
     if doctor is None:

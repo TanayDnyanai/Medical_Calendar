@@ -935,7 +935,7 @@ const REQUIRED_MARK = `<span class="req" title="Required" aria-hidden="true">*</
 function addressFieldsHtml() {
   const field = (key, label, placeholder = "", value = "") => `
     <div class="field"><label>${label}</label>
-      <input name="${key}" maxlength="120" autocomplete="off"
+      <input type="text" name="${key}" maxlength="120" autocomplete="off"
              placeholder="${placeholder}" value="${value}"></div>`;
 
   return `<fieldset class="address-fields">
@@ -996,6 +996,44 @@ async function prefillPatientFromPhone(form, phone) {
   }
 }
 
+const PHONE_LENGTH = 10;
+
+function cleanPhone(value) {
+  let digits = String(value || "").replace(/\D/g, "");
+  if (digits.length === PHONE_LENGTH + 2 && digits.startsWith("91")) {
+    digits = digits.slice(2);
+  }
+  return digits.slice(0, PHONE_LENGTH);
+}
+
+function validatePhone(form, { touched = false } = {}) {
+  const input = form.elements.patient_phone;
+  if (!input) return false;
+  const digits = cleanPhone(input.value);
+  const valid = digits.length === PHONE_LENGTH;
+
+  if (touched && input.value !== digits) input.value = digits;
+
+  const hint = form.querySelector("#phoneHint");
+  if (hint) {
+    if (valid) {
+      hint.textContent = "✓ Valid 10-digit number";
+      hint.className = "phone-hint valid";
+    } else if (touched || digits.length) {
+      hint.textContent = `Enter ${PHONE_LENGTH} digits (${digits.length}/${PHONE_LENGTH})`;
+      hint.className = "phone-hint invalid";
+    } else {
+      hint.textContent = "Numbers only — exactly 10 digits";
+      hint.className = "phone-hint";
+    }
+  }
+
+  input.classList.toggle("invalid", !valid && (touched || digits.length > 0));
+  const submit = form.querySelector("#bookingSubmit");
+  if (submit) submit.disabled = !valid;
+  return valid;
+}
+
 function openBooking({ date, time, doctorId } = {}) {
   if (!canBook()) return;
 
@@ -1019,7 +1057,8 @@ function openBooking({ date, time, doctorId } = {}) {
           <input name="patient_name" required maxlength="120" autocomplete="off" placeholder="Full name"></div>
         <div class="field"><label>Phone ${REQUIRED_MARK}</label>
           <input name="patient_phone" required maxlength="20" inputmode="tel" autocomplete="off"
-                 placeholder="10-digit number" value="${u.escapeHtml(savedPhone)}"></div>
+                 placeholder="10-digit number" value="${u.escapeHtml(savedPhone)}">
+          <span id="phoneHint" class="phone-hint" aria-live="polite"></span></div>
       </div>
       <div class="two">
         <div class="field"><label>Doctor ${REQUIRED_MARK}</label><select name="doctor_id">${doctorOptions}</select></div>
@@ -1033,7 +1072,7 @@ function openBooking({ date, time, doctorId } = {}) {
       <div id="bookingError" class="modal-error" hidden></div>
       <div class="modal-actions">
         <button type="button" class="btn" data-close>Cancel</button>
-        <button type="submit" class="btn primary">Book appointment</button>
+        <button type="submit" class="btn primary" id="bookingSubmit">Book appointment</button>
       </div>
     </form>`;
 
@@ -1048,8 +1087,13 @@ function openBooking({ date, time, doctorId } = {}) {
 
   const phoneInput = form.elements.patient_phone;
   const lookup = () => prefillPatientFromPhone(form, phoneInput.value);
+  phoneInput.addEventListener("input", () => validatePhone(form, { touched: true }));
   phoneInput.addEventListener("change", lookup);
-  phoneInput.addEventListener("blur", lookup);
+  phoneInput.addEventListener("blur", () => {
+    validatePhone(form, { touched: true });
+    lookup();
+  });
+  validatePhone(form);
   if (savedPhone) lookup();
 
   form.querySelector("[data-close]").addEventListener("click", closeModal);
@@ -1059,8 +1103,13 @@ function openBooking({ date, time, doctorId } = {}) {
     errorBox.hidden = true;
 
     const name = form.elements.patient_name.value.trim();
-    const phone = form.elements.patient_phone.value.trim();
-    if (!name || !phone || !form.elements.doctor_id.value || !form.elements.date.value || !form.elements.time.value) {
+    const phone = cleanPhone(form.elements.patient_phone.value);
+    if (!validatePhone(form, { touched: true })) {
+      errorBox.textContent = `Please enter a valid ${PHONE_LENGTH}-digit phone number.`;
+      errorBox.hidden = false;
+      return;
+    }
+    if (!name || !form.elements.doctor_id.value || !form.elements.date.value || !form.elements.time.value) {
       errorBox.textContent = "Please complete all required fields (marked *).";
       errorBox.hidden = false;
       return;
@@ -1308,10 +1357,9 @@ function syncControls() {
   $("newApptBtn").hidden = !canBook();
 
   const leaveBtn = $("topLeaveBtn");
+  leaveBtn.hidden = state.role !== "doctor";
   leaveBtn.classList.toggle("active", state.role === "doctor");
-  leaveBtn.title = state.role === "doctor"
-    ? "Manage my leave"
-    : "Switch to doctor view to manage leave";
+  leaveBtn.title = "Manage my leave";
 }
 
 function writeUrl() {
