@@ -30,6 +30,16 @@ class AddressInfo(BaseModel):
     def strip_fields(cls, value: str | None) -> str | None:
         return value.strip() if isinstance(value, str) else value
 
+    @field_validator("pincode")
+    @classmethod
+    def six_digit_pincode(cls, value: str | None) -> str | None:
+        if not value:
+            return None
+        digits = "".join(char for char in value if char.isdigit())
+        if len(digits) != 6:
+            raise ValueError("PIN code must be exactly 6 digits")
+        return digits
+
 
 class AppointmentCreate(BaseModel):
     doctor_id: str = Field(min_length=1, max_length=80)

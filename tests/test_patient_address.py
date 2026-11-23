@@ -145,6 +145,38 @@ def test_phone_is_normalized_to_digits(client, open_day):
     assert response.json()["patient_phone"] == "9000000099"
 
 
+def test_pincode_must_be_six_digits(client, open_day):
+    for pincode in ("12345", "1234567", "abcdef"):
+        response = client.post(
+            "/api/appointments",
+            json=_payload(open_day, address={**ADDRESS_A, "pincode": pincode}),
+            headers=headers("receptionist"),
+        )
+        assert response.status_code in (400, 422), response.text
+
+
+def test_pincode_is_optional_and_normalized(client, open_day):
+    response = client.post(
+        "/api/appointments",
+        json=_payload(open_day, address={**ADDRESS_A, "pincode": "411 016"}),
+        headers=headers("receptionist"),
+    )
+    assert response.status_code == 201, response.text
+    assert response.json()["patient_address"]["pincode"] == "411016"
+
+    no_pin = client.post(
+        "/api/appointments",
+        json=_payload(
+            open_day,
+            time="09:30",
+            address={**ADDRESS_A, "pincode": ""},
+        ),
+        headers=headers("receptionist"),
+    )
+    assert no_pin.status_code == 201, no_pin.text
+    assert no_pin.json()["patient_address"]["pincode"] == ""
+
+
 def test_address_is_optional(client, open_day):
     response = client.post(
         "/api/appointments",

@@ -933,10 +933,13 @@ const ADDRESS_INPUTS = [
 const REQUIRED_MARK = `<span class="req" title="Required" aria-hidden="true">*</span>`;
 
 function addressFieldsHtml() {
-  const field = (key, label, placeholder = "", value = "") => `
+  const field = (key, label, placeholder = "", value = "", extra = "") => `
     <div class="field"><label>${label}</label>
-      <input type="text" name="${key}" maxlength="120" autocomplete="off"
-             placeholder="${placeholder}" value="${value}"></div>`;
+      <input type="text" name="${key}" maxlength="${key === "pincode" ? 6 : 120}"
+             autocomplete="off" placeholder="${placeholder}" value="${value}" ${extra}>
+      ${key === "pincode"
+        ? '<span id="pincodeHint" class="phone-hint" aria-live="polite"></span>'
+        : ""}</div>`;
 
   return `<fieldset class="address-fields">
       <legend>Address <span class="optional">optional</span></legend>
@@ -947,7 +950,7 @@ function addressFieldsHtml() {
         ${field("state", "State", "State")}
       </div>
       <div class="two">
-        ${field("pincode", "PIN code", "6-digit PIN")}
+        ${field("pincode", "PIN code", "6-digit PIN", "", 'inputmode="numeric"')}
         ${field("country", "Country", "", "India")}
       </div>
     </fieldset>`;
@@ -997,6 +1000,7 @@ async function prefillPatientFromPhone(form, phone) {
 }
 
 const PHONE_LENGTH = 10;
+const PINCODE_LENGTH = 6;
 
 function cleanPhone(value) {
   let digits = String(value || "").replace(/\D/g, "");
@@ -1004,6 +1008,20 @@ function cleanPhone(value) {
     digits = digits.slice(2);
   }
   return digits.slice(0, PHONE_LENGTH);
+}
+
+function cleanPincode(value) {
+  return String(value || "").replace(/\D/g, "").slice(0, PINCODE_LENGTH);
+}
+
+function updateBookingSubmit(form) {
+  const submit = form.querySelector("#bookingSubmit");
+  if (!submit) return;
+  const phoneOk =
+    cleanPhone(form.elements.patient_phone.value).length === PHONE_LENGTH;
+  const pinRaw = form.elements.pincode.value.trim();
+  const pinOk = !pinRaw || cleanPincode(pinRaw).length === PINCODE_LENGTH;
+  submit.disabled = !phoneOk || !pinOk;
 }
 
 function validatePhone(form, { touched = false } = {}) {
@@ -1029,8 +1047,36 @@ function validatePhone(form, { touched = false } = {}) {
   }
 
   input.classList.toggle("invalid", !valid && (touched || digits.length > 0));
-  const submit = form.querySelector("#bookingSubmit");
-  if (submit) submit.disabled = !valid;
+  updateBookingSubmit(form);
+  return valid;
+}
+
+function validatePincode(form, { touched = false } = {}) {
+  const input = form.elements.pincode;
+  if (!input) return true;
+  const raw = input.value.trim();
+  const digits = cleanPincode(raw);
+  const empty = raw === "";
+  const valid = empty || digits.length === PINCODE_LENGTH;
+
+  if (touched && input.value !== digits) input.value = digits;
+
+  const hint = form.querySelector("#pincodeHint");
+  if (hint) {
+    if (empty) {
+      hint.textContent = "";
+      hint.className = "phone-hint";
+    } else if (digits.length === PINCODE_LENGTH) {
+      hint.textContent = "✓ Valid 6-digit PIN";
+      hint.className = "phone-hint valid";
+    } else {
+      hint.textContent = `Enter ${PINCODE_LENGTH} digits (${digits.length}/${PINCODE_LENGTH})`;
+      hint.className = "phone-hint invalid";
+    }
+  }
+
+  input.classList.toggle("invalid", !valid);
+  updateBookingSubmit(form);
   return valid;
 }
 
@@ -1093,7 +1139,12 @@ function openBooking({ date, time, doctorId } = {}) {
     validatePhone(form, { touched: true });
     lookup();
   });
+  const pincodeInput = form.elements.pincode;
+  pincodeInput.addEventListener("input", () => validatePincode(form, { touched: true }));
+  pincodeInput.addEventListener("blur", () => validatePincode(form, { touched: true }));
+
   validatePhone(form);
+  validatePincode(form);
   if (savedPhone) lookup();
 
   form.querySelector("[data-close]").addEventListener("click", closeModal);
@@ -1109,6 +1160,11 @@ function openBooking({ date, time, doctorId } = {}) {
       errorBox.hidden = false;
       return;
     }
+    if (!validatePincode(form, { touched: true })) {
+      errorBox.textContent = `PIN code must be exactly ${PINCODE_LENGTH} digits.`;
+      errorBox.hidden = false;
+      return;
+    }
     if (!name || !form.elements.doctor_id.value || !form.elements.date.value || !form.elements.time.value) {
       errorBox.textContent = "Please complete all required fields (marked *).";
       errorBox.hidden = false;
@@ -1117,7 +1173,10 @@ function openBooking({ date, time, doctorId } = {}) {
 
     const address = {};
     ADDRESS_INPUTS.forEach(([key]) => {
-      address[key] = form.elements[key].value.trim();
+      address[key] =
+        key === "pincode"
+          ? cleanPincode(form.elements[key].value)
+          : form.elements[key].value.trim();
     });
 
     const payload = {

@@ -117,6 +117,12 @@ def book(
         )
     phone = digits
 
+    address = normalize_address(patient_address)
+    if address and address.get("pincode") and len(address["pincode"]) != 6:
+        raise BookingError(
+            "PIN code must be exactly 6 digits.", code="invalid_address"
+        )
+
     doctor = source.get_doctor(doctor_id)
     if doctor is None:
         raise BookingError(f"Unknown doctor '{doctor_id}'.", code="unknown_doctor")
@@ -130,7 +136,7 @@ def book(
         doctor_id=doctor_id,
         day=day,
         start_time=slot.strftime("%H:%M"),
-        patient_address=normalize_address(patient_address),
+        patient_address=address,
         reason=reason,
         description=description,
         referred_by=referred_by,
