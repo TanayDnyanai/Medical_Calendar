@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import threading
 from datetime import date, datetime, time, timedelta
 from pathlib import Path
 from typing import Any
@@ -33,6 +34,11 @@ from ..domain import (
 )
 from .base import DataSource
 from .legacy import parse_available_days
+from .sqlite_helpers import (
+    DB_CONNECT_TIMEOUT_SECONDS,
+    configure_connection,
+    retry_sqlite_write,
+)
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS users (
@@ -155,18 +161,27 @@ class ProductionDataSource(DataSource):
     def __init__(self, db_path: str | Path | None = None) -> None:
         self.db_path = Path(db_path or config.PRODUCTION_DB_PATH)
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        self._write_lock = threading.RLock()
         self._init_schema()
 
     # -- plumbing ----------------------------------------------------------
 
     def _connect(self) -> sqlite3.Connection:
-        conn = sqlite3.connect(self.db_path, timeout=10)
+        conn = sqlite3.connect(self.db_path, timeout=DB_CONNECT_TIMEOUT_SECONDS)
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA foreign_keys = ON")
-        return conn
+        return configure_connection(conn)
+
+    @staticmethod
+    def _db_busy_error(exc: sqlite3.OperationalError) -> BookingError:
+        return BookingError(
+            "The clinic database is busy. Please try again shortly.",
+            code="db_busy",
+        )
 
     def _init_schema(self) -> None:
         with self._connect() as conn:
+            conn.execute("PRAGMA journal_mode = WAL")
             conn.executescript(SCHEMA)
             columns = {
                 row["name"] for row in conn.execute("PRAGMA table_info(appointments)")
@@ -503,33 +518,42 @@ class ProductionDataSource(DataSource):
         actor: str = "receptionist",
     ) -> Appointment:
         address_json = address_to_json(patient_address)
-        with self._connect() as conn:
-            conn.execute("BEGIN IMMEDIATE")
-            patient_id = self._ensure_patient(
-                conn, patient_name, patient_phone, address_json
-            )
-            appointment_id = self._insert_appointment(
-                conn,
-                patient_id=patient_id,
-                doctor_id=int(doctor_id),
-                day=day,
-                start_time=start_time,
-                address_json=address_json,
-                reason=reason,
-                description=description,
-                referred_by=referred_by,
-                emergency=emergency,
-                source=source,
-            )
-            self._audit(
-                conn,
-                actor,
-                "appointment.create",
-                "appointment",
-                str(appointment_id),
-                {"doctor_id": doctor_id, "date": day.isoformat(), "time": start_time},
-            )
-            conn.commit()
+
+        def operation() -> int:
+            with self._connect() as conn:
+                conn.execute("BEGIN IMMEDIATE")
+                patient_id = self._ensure_patient(
+                    conn, patient_name, patient_phone, address_json
+                )
+                appointment_id = self._insert_appointment(
+                    conn,
+                    patient_id=patient_id,
+                    doctor_id=int(doctor_id),
+                    day=day,
+                    start_time=start_time,
+                    address_json=address_json,
+                    reason=reason,
+                    description=description,
+                    referred_by=referred_by,
+                    emergency=emergency,
+                    source=source,
+                )
+                self._audit(
+                    conn,
+                    actor,
+                    "appointment.create",
+                    "appointment",
+                    str(appointment_id),
+                    {"doctor_id": doctor_id, "date": day.isoformat(), "time": start_time},
+                )
+                conn.commit()
+                return appointment_id
+
+        with self._write_lock:
+            try:
+                appointment_id = retry_sqlite_write(operation)
+            except sqlite3.OperationalError as exc:
+                raise self._db_busy_error(exc) from exc
 
         appointment = self.get_appointment(str(appointment_id))
         if appointment is None:  # pragma: no cover - defensive
@@ -553,33 +577,41 @@ class ProductionDataSource(DataSource):
                 code="inactive",
             )
 
-        with self._connect() as conn:
-            conn.execute("BEGIN IMMEDIATE")
-            new_id = self._insert_appointment(
-                conn,
-                patient_id=int(current.patient_id),
-                doctor_id=int(current.doctor_id),
-                day=day,
-                start_time=start_time,
-                reason=current.reason,
-                description=current.description,
-                referred_by=current.referred_by,
-                emergency=current.emergency,
-                source="reschedule",
-            )
-            conn.execute(
-                "UPDATE appointments SET status = 'RESCHEDULED' WHERE id = ?",
-                (int(appointment_id),),
-            )
-            self._audit(
-                conn,
-                actor,
-                "appointment.reschedule",
-                "appointment",
-                str(appointment_id),
-                {"new_id": new_id, "date": day.isoformat(), "time": start_time},
-            )
-            conn.commit()
+        def operation() -> int:
+            with self._connect() as conn:
+                conn.execute("BEGIN IMMEDIATE")
+                new_id = self._insert_appointment(
+                    conn,
+                    patient_id=int(current.patient_id),
+                    doctor_id=int(current.doctor_id),
+                    day=day,
+                    start_time=start_time,
+                    reason=current.reason,
+                    description=current.description,
+                    referred_by=current.referred_by,
+                    emergency=current.emergency,
+                    source="reschedule",
+                )
+                conn.execute(
+                    "UPDATE appointments SET status = 'RESCHEDULED' WHERE id = ?",
+                    (int(appointment_id),),
+                )
+                self._audit(
+                    conn,
+                    actor,
+                    "appointment.reschedule",
+                    "appointment",
+                    str(appointment_id),
+                    {"new_id": new_id, "date": day.isoformat(), "time": start_time},
+                )
+                conn.commit()
+                return new_id
+
+        with self._write_lock:
+            try:
+                new_id = retry_sqlite_write(operation)
+            except sqlite3.OperationalError as exc:
+                raise self._db_busy_error(exc) from exc
 
         moved = self.get_appointment(str(new_id))
         if moved is None:  # pragma: no cover - defensive

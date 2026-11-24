@@ -6,12 +6,17 @@ every entry point (calendar UI, future voice-agent tools, scripts).
 
 from __future__ import annotations
 
+import threading
 from datetime import date, datetime, time, timedelta
 
 from .. import config
 from ..datasource.base import DataSource
 from ..domain import Appointment, BookingError, Doctor, normalize_address
 from .calendar_service import today
+
+# Serialises the read-check/write sequence inside one server process. Multiple
+# workers still rely on the database's active-slot unique index.
+_WRITE_LOCK = threading.RLock()
 
 
 def parse_time(value: str) -> time:
@@ -130,22 +135,23 @@ def book(
         raise BookingError(f"Unknown doctor '{doctor_id}'.", code="unknown_doctor")
 
     slot = parse_time(start_time)
-    _guard(source, doctor, day, slot)
+    with _WRITE_LOCK:
+        _guard(source, doctor, day, slot)
 
-    return source.create_appointment(
-        patient_name=name,
-        patient_phone=phone,
-        doctor_id=doctor_id,
-        day=day,
-        start_time=slot.strftime("%H:%M"),
-        patient_address=address,
-        reason=reason,
-        description=description,
-        referred_by=referred_by,
-        emergency=emergency,
-        source="calendar",
-        actor=actor,
-    )
+        return source.create_appointment(
+            patient_name=name,
+            patient_phone=phone,
+            doctor_id=doctor_id,
+            day=day,
+            start_time=slot.strftime("%H:%M"),
+            patient_address=address,
+            reason=reason,
+            description=description,
+            referred_by=referred_by,
+            emergency=emergency,
+            source="calendar",
+            actor=actor,
+        )
 
 
 def reschedule(
@@ -179,17 +185,18 @@ def reschedule(
         raise BookingError("The appointment's doctor no longer exists.", code="unknown_doctor")
 
     slot = parse_time(start_time)
-    _guard(
-        source,
-        doctor,
-        day,
-        slot,
-        ignore_appointment_id=appointment_id,
-    )
+    with _WRITE_LOCK:
+        _guard(
+            source,
+            doctor,
+            day,
+            slot,
+            ignore_appointment_id=appointment_id,
+        )
 
-    return source.reschedule_appointment(
-        appointment_id,
-        day=day,
-        start_time=slot.strftime("%H:%M"),
-        actor=actor,
-    )
+        return source.reschedule_appointment(
+            appointment_id,
+            day=day,
+            start_time=slot.strftime("%H:%M"),
+            actor=actor,
+        )

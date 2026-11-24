@@ -13,6 +13,8 @@ import importlib.util
 import json
 import re
 import sqlite3
+import threading
+from contextlib import contextmanager
 from datetime import date, datetime, time, timedelta
 from pathlib import Path
 from typing import Any
@@ -31,6 +33,11 @@ from ..domain import (
     address_to_json,
 )
 from .base import DataSource
+from .sqlite_helpers import (
+    DB_CONNECT_TIMEOUT_SECONDS,
+    configure_connection,
+    retry_sqlite_write,
+)
 
 WEEKDAYS = (
     "monday",
@@ -182,6 +189,38 @@ def _parse_datetime(value: str | None) -> datetime | None:
     return None
 
 
+class _SharedConnection:
+    """Let receptionist writes join a transaction opened by the calendar.
+
+    The receptionist helpers open their own connection and commit after every
+    statement. Proxying ``get_connection`` keeps their exact SQL and validation
+    while allowing the calendar to commit the appointment together with its
+    address, metadata and audit row.
+    """
+
+    def __init__(self, conn: sqlite3.Connection) -> None:
+        object.__setattr__(self, "_conn", conn)
+
+    def __enter__(self) -> "_SharedConnection":
+        return self
+
+    def __exit__(self, exc_type, exc, traceback) -> bool:
+        if exc_type is not None:
+            self._conn.rollback()
+        return False
+
+    def commit(self) -> None:
+        # The calendar owns this transaction; the receptionist helper must not
+        # commit it halfway through.
+        return None
+
+    def cursor(self) -> sqlite3.Cursor:
+        return self._conn.cursor()
+
+    def __getattr__(self, name: str):
+        return getattr(self._conn, name)
+
+
 # ---------------------------------------------------------------------------
 # Data source
 # ---------------------------------------------------------------------------
@@ -197,6 +236,7 @@ class LegacyDataSource(DataSource):
         self.receptionist_dir = Path(
             receptionist_dir or config.RECEPTIONIST_DIR
         ).resolve()
+        self._write_lock = threading.RLock()
 
         if not self.db_path.exists():
             raise DataSourceError(
@@ -225,15 +265,43 @@ class LegacyDataSource(DataSource):
             raise DataSourceError("Could not load receptionist database module")
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
-        # Point the module at *our* database file before initialising.
+        # Point the module at *our* database file before initialising. Its own
+        # get_connection() is replaced here (never on disk) so calendar writes
+        # wait for busy locks instead of failing immediately.
         module.DB_PATH = str(self.db_path)
+
+        def get_connection() -> sqlite3.Connection:
+            conn = sqlite3.connect(
+                self.db_path, timeout=DB_CONNECT_TIMEOUT_SECONDS
+            )
+            conn.row_factory = sqlite3.Row
+            return configure_connection(conn)
+
+        module.get_connection = get_connection
         module.init_db()
         return module
 
     def _connect(self) -> sqlite3.Connection:
-        conn = sqlite3.connect(self.db_path)
+        conn = sqlite3.connect(self.db_path, timeout=DB_CONNECT_TIMEOUT_SECONDS)
         conn.row_factory = sqlite3.Row
-        return conn
+        return configure_connection(conn)
+
+    @contextmanager
+    def _shared_connection(self, conn: sqlite3.Connection):
+        """Temporarily route receptionist writes into ``conn``."""
+        original = self._db.get_connection
+        self._db.get_connection = lambda: _SharedConnection(conn)
+        try:
+            yield
+        finally:
+            self._db.get_connection = original
+
+    @staticmethod
+    def _db_busy_error(exc: sqlite3.OperationalError) -> BookingError:
+        return BookingError(
+            "The clinic database is busy. Please try again shortly.",
+            code="db_busy",
+        )
 
     def _ensure_calendar_tables(self) -> None:
         with self._connect() as conn:
@@ -577,6 +645,43 @@ class LegacyDataSource(DataSource):
 
     # -- writes ------------------------------------------------------------
 
+    def _write_extra_conn(
+        self,
+        conn: sqlite3.Connection,
+        appointment_id: int,
+        *,
+        reason: str | None,
+        description: str | None,
+        referred_by: str | None,
+        source: str,
+        actor: str,
+        patient_address: dict[str, str] | None = None,
+    ) -> None:
+        conn.execute(
+            """
+            INSERT INTO cal_appointment_extra
+                (appointment_id, reason, description, referred_by, source,
+                 created_by, address_json)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(appointment_id) DO UPDATE SET
+                reason = COALESCE(excluded.reason, reason),
+                description = COALESCE(excluded.description, description),
+                referred_by = COALESCE(excluded.referred_by, referred_by),
+                source = excluded.source,
+                created_by = excluded.created_by,
+                address_json = COALESCE(excluded.address_json, address_json)
+            """,
+            (
+                appointment_id,
+                reason,
+                description,
+                referred_by,
+                source,
+                actor,
+                address_to_json(patient_address),
+            ),
+        )
+
     def _write_extra(
         self,
         appointment_id: int,
@@ -587,53 +692,62 @@ class LegacyDataSource(DataSource):
         source: str,
         actor: str,
         patient_address: dict[str, str] | None = None,
+        conn: sqlite3.Connection | None = None,
     ) -> None:
-        address_json = address_to_json(patient_address)
-        with self._connect() as conn:
-            conn.execute(
-                """
-                INSERT INTO cal_appointment_extra
-                    (appointment_id, reason, description, referred_by, source,
-                     created_by, address_json)
-                VALUES (?, ?, ?, ?, ?, ?, ?)
-                ON CONFLICT(appointment_id) DO UPDATE SET
-                    reason = COALESCE(excluded.reason, reason),
-                    description = COALESCE(excluded.description, description),
-                    referred_by = COALESCE(excluded.referred_by, referred_by),
-                    source = excluded.source,
-                    created_by = excluded.created_by,
-                    address_json = COALESCE(excluded.address_json, address_json)
-                """,
-                (
-                    appointment_id,
-                    reason,
-                    description,
-                    referred_by,
-                    source,
-                    actor,
-                    address_json,
-                ),
-            )
-            conn.commit()
+        kwargs = dict(
+            reason=reason,
+            description=description,
+            referred_by=referred_by,
+            source=source,
+            actor=actor,
+            patient_address=patient_address,
+        )
+        if conn is None:
+            with self._connect() as conn:
+                self._write_extra_conn(conn, appointment_id, **kwargs)
+        else:
+            self._write_extra_conn(conn, appointment_id, **kwargs)
 
-    def _save_patient_address(
-        self, phone: str, address: dict[str, str] | None
+    def _save_patient_address_conn(
+        self,
+        conn: sqlite3.Connection,
+        phone: str,
+        address: dict[str, str] | None,
     ) -> None:
         address_json = address_to_json(address)
         if not address_json:
             return
+        conn.execute(
+            """
+            INSERT INTO cal_patient_addresses (phone, address_json, updated_at)
+            VALUES (?, ?, CURRENT_TIMESTAMP)
+            ON CONFLICT(phone) DO UPDATE SET
+                address_json = excluded.address_json,
+                updated_at = CURRENT_TIMESTAMP
+            """,
+            (str(phone).strip(), address_json),
+        )
+
+    def _save_patient_address(
+        self, phone: str, address: dict[str, str] | None
+    ) -> None:
         with self._connect() as conn:
-            conn.execute(
-                """
-                INSERT INTO cal_patient_addresses (phone, address_json, updated_at)
-                VALUES (?, ?, CURRENT_TIMESTAMP)
-                ON CONFLICT(phone) DO UPDATE SET
-                    address_json = excluded.address_json,
-                    updated_at = CURRENT_TIMESTAMP
-                """,
-                (str(phone).strip(), address_json),
-            )
-            conn.commit()
+            self._save_patient_address_conn(conn, phone, address)
+
+    def _audit_conn(
+        self,
+        conn: sqlite3.Connection,
+        actor: str,
+        action: str,
+        entity: str,
+        entity_id: str,
+        detail: dict[str, Any] | None = None,
+    ) -> None:
+        conn.execute(
+            "INSERT INTO cal_audit (actor, action, entity, entity_id, detail) "
+            "VALUES (?, ?, ?, ?, ?)",
+            (actor, action, entity, str(entity_id), json.dumps(detail or {})),
+        )
 
     def _audit(
         self,
@@ -644,12 +758,57 @@ class LegacyDataSource(DataSource):
         detail: dict[str, Any] | None = None,
     ) -> None:
         with self._connect() as conn:
-            conn.execute(
-                "INSERT INTO cal_audit (actor, action, entity, entity_id, detail) "
-                "VALUES (?, ?, ?, ?, ?)",
-                (actor, action, entity, str(entity_id), json.dumps(detail or {})),
-            )
-            conn.commit()
+            self._audit_conn(conn, actor, action, entity, entity_id, detail)
+
+    def _book_in_transaction(
+        self,
+        conn: sqlite3.Connection,
+        *,
+        doctor: Doctor,
+        slot: str,
+        day: date,
+        patient_name: str,
+        patient_phone: str,
+        patient_address: dict[str, str] | None,
+        reason: str | None,
+        description: str | None,
+        referred_by: str | None,
+        emergency: bool,
+        source: str,
+        actor: str,
+    ) -> int:
+        result = self._db.book_appointment(
+            patient_name=patient_name,
+            patient_phone=patient_phone,
+            doctor_name=doctor.full_name,
+            date=day.isoformat(),
+            time_slot=slot,
+            is_emergency=int(emergency),
+        )
+        if not result.get("success"):
+            raise BookingError(result.get("error", "Booking failed."), code="slot_taken")
+
+        appointment_id = int(result["appointment_id"])
+        self._write_extra_conn(
+            conn,
+            appointment_id,
+            reason=reason,
+            description=description,
+            referred_by=referred_by,
+            source=source,
+            actor=actor,
+            patient_address=patient_address,
+        )
+        self._save_patient_address_conn(conn, patient_phone, patient_address)
+        self._audit_conn(
+            conn,
+            actor,
+            "appointment.create",
+            "appointment",
+            str(appointment_id),
+            {"doctor": doctor.full_name, "date": day.isoformat(), "time": slot},
+        )
+        return appointment_id
 
     def create_appointment(
         self,
@@ -667,45 +826,45 @@ class LegacyDataSource(DataSource):
         source: str = "calendar",
         actor: str = "receptionist",
     ) -> Appointment:
-        doctor = self.get_doctor(doctor_id)
-        if doctor is None:
-            raise BookingError(f"Unknown doctor '{doctor_id}'.", code="unknown_doctor")
+        with self._write_lock:
+            doctor = self.get_doctor(doctor_id)
+            if doctor is None:
+                raise BookingError(
+                    f"Unknown doctor '{doctor_id}'.", code="unknown_doctor"
+                )
 
-        slot = self._db.normalize_time_slot(start_time)
-        if slot is None:
-            raise BookingError(
-                f"'{start_time}' is not a valid time.", code="invalid_time"
+            slot = self._db.normalize_time_slot(start_time)
+            if slot is None:
+                raise BookingError(
+                    f"'{start_time}' is not a valid time.", code="invalid_time"
+                )
+
+            details = dict(
+                doctor=doctor,
+                slot=slot,
+                day=day,
+                patient_name=patient_name,
+                patient_phone=patient_phone,
+                patient_address=patient_address,
+                reason=reason,
+                description=description,
+                referred_by=referred_by,
+                emergency=emergency,
+                source=source,
+                actor=actor,
             )
 
-        result = self._db.book_appointment(
-            patient_name=patient_name,
-            patient_phone=patient_phone,
-            doctor_name=doctor.full_name,
-            date=day.isoformat(),
-            time_slot=slot,
-            is_emergency=int(emergency),
-        )
-        if not result.get("success"):
-            raise BookingError(result.get("error", "Booking failed."), code="slot_taken")
+            def operation() -> int:
+                with self._connect() as conn:
+                    conn.execute("BEGIN IMMEDIATE")
+                    with self._shared_connection(conn):
+                        return self._book_in_transaction(conn, **details)
 
-        appointment_id = int(result["appointment_id"])
-        self._write_extra(
-            appointment_id,
-            reason=reason,
-            description=description,
-            referred_by=referred_by,
-            source=source,
-            actor=actor,
-            patient_address=patient_address,
-        )
-        self._save_patient_address(patient_phone, patient_address)
-        self._audit(
-            actor,
-            "appointment.create",
-            "appointment",
-            appointment_id,
-            {"doctor": doctor.full_name, "date": day.isoformat(), "time": slot},
-        )
+            try:
+                appointment_id = retry_sqlite_write(operation)
+            except sqlite3.OperationalError as exc:
+                raise self._db_busy_error(exc) from exc
+
         appointment = self.get_appointment(str(appointment_id))
         if appointment is None:  # pragma: no cover - defensive
             raise DataSourceError("Appointment was created but could not be read back.")
@@ -719,72 +878,114 @@ class LegacyDataSource(DataSource):
         start_time: str,
         actor: str = "receptionist",
     ) -> Appointment:
-        current = self.get_appointment(appointment_id)
-        if current is None:
-            raise DataSourceError(
-                f"Appointment #{appointment_id} was not found.", code="not_found"
-            )
-        if not current.is_active:
-            raise BookingError(
-                f"Appointment #{appointment_id} is {current.status.value} and cannot be moved.",
-                code="inactive",
-            )
+        with self._write_lock:
+            current = self.get_appointment(appointment_id)
+            if current is None:
+                raise DataSourceError(
+                    f"Appointment #{appointment_id} was not found.", code="not_found"
+                )
+            if not current.is_active:
+                raise BookingError(
+                    f"Appointment #{appointment_id} is {current.status.value} and cannot be moved.",
+                    code="inactive",
+                )
 
-        slot = self._db.normalize_time_slot(start_time)
-        if slot is None:
-            raise BookingError(f"'{start_time}' is not a valid time.", code="invalid_time")
+            slot = self._db.normalize_time_slot(start_time)
+            if slot is None:
+                raise BookingError(
+                    f"'{start_time}' is not a valid time.", code="invalid_time"
+                )
 
-        if current.start.date() == day and current.start.strftime("%I:%M %p") == slot:
-            raise BookingError("Appointment is already at that slot.", code="same_slot")
+            if (
+                current.start.date() == day
+                and current.start.strftime("%I:%M %p") == slot
+            ):
+                raise BookingError("Appointment is already at that slot.", code="same_slot")
 
-        new_appointment = self.create_appointment(
-            patient_name=current.patient_name,
-            patient_phone=current.patient_phone,
-            doctor_id=current.doctor_id,
-            day=day,
-            start_time=start_time,
-            reason=current.reason,
-            description=current.description,
-            referred_by=current.referred_by,
-            emergency=current.emergency,
-            source=current.source,
-            actor=actor,
-        )
+            doctor = self.get_doctor(current.doctor_id)
+            if doctor is None:  # pragma: no cover - defensive
+                raise BookingError(
+                    f"Unknown doctor '{current.doctor_id}'.", code="unknown_doctor"
+                )
 
-        cancelled = self._db.cancel_appointment(
-            int(appointment_id), reason=f"Rescheduled to #{new_appointment.id}"
-        )
-        if not cancelled.get("success"):  # pragma: no cover - rollback path
-            self._db.cancel_appointment(
-                int(new_appointment.id), reason="Rollback: reschedule failed"
-            )
-            raise DataSourceError(
-                cancelled.get("error", "Could not release the original slot."),
-                code="reschedule_failed",
-            )
+            def operation() -> int:
+                with self._connect() as conn:
+                    conn.execute("BEGIN IMMEDIATE")
+                    with self._shared_connection(conn):
+                        result = self._db.book_appointment(
+                            patient_name=current.patient_name,
+                            patient_phone=current.patient_phone,
+                            doctor_name=doctor.full_name,
+                            date=day.isoformat(),
+                            time_slot=slot,
+                            is_emergency=int(current.emergency),
+                        )
+                        if not result.get("success"):
+                            raise BookingError(
+                                result.get("error", "Booking failed."),
+                                code="slot_taken",
+                            )
+                        new_id = int(result["appointment_id"])
+                        self._write_extra_conn(
+                            conn,
+                            new_id,
+                            reason=current.reason,
+                            description=current.description,
+                            referred_by=current.referred_by,
+                            source=current.source,
+                            actor=actor,
+                            patient_address=current.patient_address,
+                        )
+                        self._save_patient_address_conn(
+                            conn, current.patient_phone, current.patient_address
+                        )
+                        cancelled = self._db.cancel_appointment(
+                            int(appointment_id), reason=f"Rescheduled to #{new_id}"
+                        )
+                        if not cancelled.get("success"):
+                            raise DataSourceError(
+                                cancelled.get(
+                                    "error", "Could not release the original slot."
+                                ),
+                                code="reschedule_failed",
+                            )
+                        # Mark the freed row as rescheduled so it is distinct
+                        # from a plain cancellation.
+                        conn.execute(
+                            "UPDATE appointments SET notification_status = 'rescheduled' "
+                            "WHERE id = ?",
+                            (int(appointment_id),),
+                        )
+                        self._audit_conn(
+                            conn,
+                            actor,
+                            "appointment.reschedule",
+                            "appointment",
+                            str(appointment_id),
+                            {"to": new_id},
+                        )
+                        return new_id
 
-        # Mark the freed row as rescheduled so it is distinguishable from a
-        # plain cancellation (legacy cancel only writes status='Cancelled').
-        with self._connect() as conn:
-            conn.execute(
-                "UPDATE appointments SET notification_status = 'rescheduled' WHERE id = ?",
-                (int(appointment_id),),
-            )
-            conn.commit()
+            try:
+                new_appointment_id = retry_sqlite_write(operation)
+            except sqlite3.OperationalError as exc:
+                raise self._db_busy_error(exc) from exc
 
-        self._audit(
-            actor,
-            "appointment.reschedule",
-            "appointment",
-            appointment_id,
-            {"to": new_appointment.id},
-        )
-        return new_appointment
+        moved = self.get_appointment(str(new_appointment_id))
+        if moved is None:  # pragma: no cover - defensive
+            raise DataSourceError("Appointment was not saved.", code="write_failed")
+        return moved
 
     def cancel_appointment(
         self, appointment_id: str, *, reason: str, actor: str = "receptionist"
     ) -> Appointment:
-        result = self._db.cancel_appointment(int(appointment_id), reason=reason)
+        with self._write_lock:
+            try:
+                result = retry_sqlite_write(
+                    lambda: self._db.cancel_appointment(int(appointment_id), reason=reason)
+                )
+            except sqlite3.OperationalError as exc:
+                raise self._db_busy_error(exc) from exc
         if not result.get("success"):
             raise BookingError(result.get("error", "Cancellation failed."), code="cancel_failed")
         self._audit(
@@ -796,7 +997,13 @@ class LegacyDataSource(DataSource):
         return appointment
 
     def mark_no_show(self, appointment_id: str, *, actor: str = "receptionist") -> Appointment:
-        result = self._db.mark_no_show(int(appointment_id))
+        with self._write_lock:
+            try:
+                result = retry_sqlite_write(
+                    lambda: self._db.mark_no_show(int(appointment_id))
+                )
+            except sqlite3.OperationalError as exc:
+                raise self._db_busy_error(exc) from exc
         if not result.get("success"):
             raise BookingError(result.get("error", "Could not mark no-show."), code="no_show_failed")
         self._audit(actor, "appointment.no_show", "appointment", appointment_id, {})
@@ -806,7 +1013,13 @@ class LegacyDataSource(DataSource):
         return appointment
 
     def check_in(self, appointment_id: str, *, actor: str = "receptionist") -> Appointment:
-        updated = self._db.mark_appointment_arrived(int(appointment_id))
+        with self._write_lock:
+            try:
+                updated = retry_sqlite_write(
+                    lambda: self._db.mark_appointment_arrived(int(appointment_id))
+                )
+            except sqlite3.OperationalError as exc:
+                raise self._db_busy_error(exc) from exc
         if not updated:
             raise BookingError("Appointment not found.", code="not_found")
         self._audit(actor, "appointment.check_in", "appointment", appointment_id, {})

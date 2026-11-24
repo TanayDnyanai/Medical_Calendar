@@ -79,6 +79,7 @@ _STATUS_CODES = {
     "invalid_address": 400,
     "same_slot": 409,
     "inactive": 409,
+    "db_busy": 503,
 }
 
 
