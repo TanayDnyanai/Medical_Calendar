@@ -116,13 +116,24 @@ def test_blank_address_keeps_previous_profile(client, open_day):
 
 
 def test_blank_required_fields_are_rejected(client, open_day):
-    for field in ("patient_name", "patient_phone"):
+    for field in ("patient_name", "patient_phone", "reason"):
         response = client.post(
             "/api/appointments",
             json=_payload(open_day, **{field: "   "}),
             headers=headers("receptionist"),
         )
         assert response.status_code in (400, 422), response.text
+
+
+def test_missing_reason_is_rejected(client, open_day):
+    payload = _payload(open_day)
+    payload.pop("reason")
+    response = client.post(
+        "/api/appointments",
+        json=payload,
+        headers=headers("receptionist"),
+    )
+    assert response.status_code in (400, 422), response.text
 
 
 def test_phone_must_be_exactly_ten_digits(client, open_day):

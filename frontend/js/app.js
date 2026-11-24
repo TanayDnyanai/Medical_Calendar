@@ -1044,7 +1044,8 @@ function updateBookingSubmit(form) {
     cleanPhone(form.elements.patient_phone.value).length === PHONE_LENGTH;
   const pinRaw = form.elements.pincode.value.trim();
   const pinOk = !pinRaw || cleanPincode(pinRaw).length === PINCODE_LENGTH;
-  submit.disabled = !phoneOk || !pinOk;
+  const reasonOk = Boolean(form.elements.reason?.value.trim());
+  submit.disabled = !phoneOk || !pinOk || !reasonOk;
 }
 
 function validatePhone(form, { touched = false } = {}) {
@@ -1103,6 +1104,15 @@ function validatePincode(form, { touched = false } = {}) {
   return valid;
 }
 
+function validateReason(form, { touched = false } = {}) {
+  const input = form.elements.reason;
+  if (!input) return false;
+  const valid = Boolean(input.value.trim());
+  input.classList.toggle("invalid", touched && !valid);
+  updateBookingSubmit(form);
+  return valid;
+}
+
 function openBooking({ date, time, doctorId } = {}) {
   if (!canBook()) return;
 
@@ -1136,7 +1146,8 @@ function openBooking({ date, time, doctorId } = {}) {
       <div class="field"><label>Time slot ${REQUIRED_MARK}</label><select name="time" required><option value="">Loading…</option></select></div>
       <p id="addressHint" class="address-hint" aria-live="polite"></p>
       ${addressFieldsHtml()}
-      <div class="field"><label>Reason / symptoms</label><textarea name="reason" maxlength="500" placeholder="Optional"></textarea></div>
+      <div class="field"><label>Reason / symptoms ${REQUIRED_MARK}</label>
+        <textarea name="reason" required maxlength="500" placeholder="e.g. Fever, follow-up, chest pain"></textarea></div>
       <label class="checkbox"><input type="checkbox" name="emergency"> Emergency / urgent</label>
       <div id="bookingError" class="modal-error" hidden></div>
       <div class="modal-actions">
@@ -1165,9 +1176,13 @@ function openBooking({ date, time, doctorId } = {}) {
   const pincodeInput = form.elements.pincode;
   pincodeInput.addEventListener("input", () => validatePincode(form, { touched: true }));
   pincodeInput.addEventListener("blur", () => validatePincode(form, { touched: true }));
+  const reasonInput = form.elements.reason;
+  reasonInput.addEventListener("input", () => validateReason(form, { touched: true }));
+  reasonInput.addEventListener("blur", () => validateReason(form, { touched: true }));
 
   validatePhone(form);
   validatePincode(form);
+  validateReason(form);
   if (savedPhone) lookup();
 
   form.querySelector("[data-close]").addEventListener("click", closeModal);
@@ -1178,6 +1193,7 @@ function openBooking({ date, time, doctorId } = {}) {
 
     const name = form.elements.patient_name.value.trim();
     const phone = cleanPhone(form.elements.patient_phone.value);
+    const reason = form.elements.reason.value.trim();
     if (!validatePhone(form, { touched: true })) {
       errorBox.textContent = `Please enter a valid ${PHONE_LENGTH}-digit phone number.`;
       errorBox.hidden = false;
@@ -1185,6 +1201,11 @@ function openBooking({ date, time, doctorId } = {}) {
     }
     if (!validatePincode(form, { touched: true })) {
       errorBox.textContent = `PIN code must be exactly ${PINCODE_LENGTH} digits.`;
+      errorBox.hidden = false;
+      return;
+    }
+    if (!validateReason(form, { touched: true })) {
+      errorBox.textContent = "Enter a reason / symptoms for the appointment.";
       errorBox.hidden = false;
       return;
     }
@@ -1209,7 +1230,7 @@ function openBooking({ date, time, doctorId } = {}) {
       patient_name: name,
       patient_phone: phone,
       address,
-      reason: form.elements.reason.value.trim() || null,
+      reason,
       emergency: form.elements.emergency.checked,
     };
 

@@ -76,6 +76,7 @@ _STATUS_CODES = {
     "invalid_slot": 409,
     "invalid_time": 400,
     "invalid_patient": 400,
+    "invalid_reason": 400,
     "invalid_address": 400,
     "same_slot": 409,
     "inactive": 409,

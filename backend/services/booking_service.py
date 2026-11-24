@@ -124,6 +124,10 @@ def book(
         )
     phone = digits
 
+    reason = (reason or "").strip()
+    if not reason:
+        raise BookingError("A reason / symptoms is required.", code="invalid_reason")
+
     address = normalize_address(patient_address)
     if address and address.get("pincode") and len(address["pincode"]) != 6:
         raise BookingError(

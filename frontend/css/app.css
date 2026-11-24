@@ -1413,7 +1413,7 @@ details[open] > summary { margin-bottom: 4px; color: var(--text); }
 .phone-hint { font-size: 10px; font-weight: 600; color: var(--muted); min-height: 13px; }
 .phone-hint.valid { color: var(--green); }
 .phone-hint.invalid { color: var(--danger); }
-.field input.invalid { border-color: var(--danger); }
+.field input.invalid, .field textarea.invalid { border-color: var(--danger); }
 .optional {
   color: var(--muted);
   font-size: 9px;
