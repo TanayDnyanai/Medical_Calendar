@@ -31,6 +31,9 @@ async def lifespan(app: FastAPI):
     except Exception as exc:  # pragma: no cover - never block startup
         print(f"[calendar] holiday seed skipped: {exc}")
     yield
+    close = getattr(get_data_source(), "close", None)
+    if close:
+        close()
 
 
 app = FastAPI(

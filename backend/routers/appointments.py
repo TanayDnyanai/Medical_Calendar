@@ -13,6 +13,7 @@ from ..datasource.factory import get_data_source
 from ..deps import Actor, get_actor
 from ..domain import Appointment, BookingError
 from ..services import booking_service
+from ..validation import numeric_id
 
 router = APIRouter(prefix="/api", tags=["appointments"])
 
@@ -113,7 +114,7 @@ def get_appointment(
     actor: Actor = Depends(get_actor),
     source: DataSource = Depends(get_data_source),
 ) -> dict:
-    appointment = _ensure_visible(actor, source.get_appointment(appointment_id))
+    appointment = _ensure_visible(actor, source.get_appointment(numeric_id(appointment_id, label="Appointment")))
     return appointment.to_dict()
 
 
@@ -158,6 +159,7 @@ def patch_appointment(
     source: DataSource = Depends(get_data_source),
 ) -> dict:
     _require_booking_manager(actor)
+    appointment_id = numeric_id(appointment_id, label="Appointment")
 
     if payload.date or payload.time:
         if not (payload.date and payload.time):
@@ -201,6 +203,7 @@ def cancel_appointment(
     source: DataSource = Depends(get_data_source),
 ) -> dict:
     _require_booking_manager(actor)
+    appointment_id = numeric_id(appointment_id, label="Appointment")
     return source.cancel_appointment(
         appointment_id, reason=payload.reason, actor=actor.label
     ).to_dict()
@@ -212,6 +215,7 @@ def mark_no_show(
     actor: Actor = Depends(get_actor),
     source: DataSource = Depends(get_data_source),
 ) -> dict:
+    appointment_id = numeric_id(appointment_id, label="Appointment")
     appointment = source.get_appointment(appointment_id)
     if appointment is None:
         raise HTTPException(status_code=404, detail="Appointment not found.")
@@ -231,6 +235,7 @@ def check_in(
     actor: Actor = Depends(get_actor),
     source: DataSource = Depends(get_data_source),
 ) -> dict:
+    appointment_id = numeric_id(appointment_id, label="Appointment")
     appointment = source.get_appointment(appointment_id)
     if appointment is None:
         raise HTTPException(status_code=404, detail="Appointment not found.")

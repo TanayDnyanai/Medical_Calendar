@@ -13,10 +13,14 @@ from pathlib import Path
 BASE_DIR = Path(__file__).resolve().parent.parent  # medical_calendar/
 WORKSPACE_DIR = BASE_DIR.parent  # Voice_Agent/
 
-try:  # .env is optional
+try:  # .env files are optional
     from dotenv import load_dotenv
 
+    # App-local config wins; Neon writes the connection strings to the
+    # workspace-level .env.local when `neon deploy` / `neon env pull` runs.
     load_dotenv(BASE_DIR / ".env", override=False)
+    load_dotenv(WORKSPACE_DIR / ".env.local", override=False)
+    load_dotenv(WORKSPACE_DIR / ".env", override=False)
 except Exception:  # pragma: no cover - dotenv is a soft dependency
     pass
 
@@ -60,6 +64,10 @@ PRODUCTION_DB_PATH = _path(
     os.getenv("PRODUCTION_DB_PATH"),
     BASE_DIR / "production.db",
 )
+# Written to the workspace .env.local by `neon deploy`. The pooled URL serves
+# app traffic; the unpooled URL is used for DDL/schema setup.
+NEON_DATABASE_URL = os.getenv("DATABASE_URL", "").strip()
+NEON_DATABASE_URL_UNPOOLED = os.getenv("DATABASE_URL_UNPOOLED", "").strip()
 
 # --- Scheduling ----------------------------------------------------------
 

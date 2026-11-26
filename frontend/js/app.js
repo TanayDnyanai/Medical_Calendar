@@ -138,13 +138,19 @@ async function refresh() {
       state.role === "doctor" && typeof api.holidays === "function"
         ? api.holidays(state.meta.today, leaveEnd)
         : Promise.resolve(null);
-    const [data, stats, leaveData] = await Promise.all([
+    // Fetch everything in parallel. Each Neon round trip costs ~70ms, so a
+    // sequential day-grid request added a full extra wait on every refresh.
+    const [data, stats, leaveData, grid] = await Promise.all([
       api.calendar(from, to, doctorParam ? { doctor_id: doctorParam } : {}),
       api.stats(from, to, doctorParam),
       leaveRequest,
+      state.view === "day"
+        ? api.dayGrid(state.date, doctorParam)
+        : Promise.resolve(null),
     ]);
     state.data = data;
     state.stats = stats;
+    state.grid = grid;
     state.myLeaves =
       state.role === "doctor"
         ? (leaveData?.holidays || [])
@@ -156,10 +162,6 @@ async function refresh() {
             )
             .sort((a, b) => a.date.localeCompare(b.date))
         : [];
-    state.grid =
-      state.view === "day"
-        ? await api.dayGrid(state.date, doctorParam)
-        : null;
     writeUrl();
     render();
     if (!state.readySent) {
@@ -1256,10 +1258,30 @@ async function fillSlots(form, preferred) {
   try {
     const grid = await api.dayGrid(day, doctorId);
     const block = grid.doctors[0];
-    const slots = (block?.slots || []).filter((slot) => slot.status === "AVAILABLE");
+    let slots = (block?.slots || []).filter((slot) => slot.status === "AVAILABLE");
+
+    // day-grid does not expire slots that have already ended today, but the
+    // booking API rejects them. Hide them here so the modal never offers a
+    // slot that cannot actually be booked.
+    if (day === state.meta?.today) {
+      const nowMinutes = u.istMinutesNow();
+      const duration = state.meta.slot_minutes || 30;
+      slots = slots.filter(
+        (slot) => u.minutesOfDay(slot.time) + duration > nowMinutes
+      );
+    }
 
     if (!slots.length) {
-      select.innerHTML = `<option value="">No free slots on this day</option>`;
+      const holiday = block?.holiday;
+      let message = "No free slots on this day";
+      if (holiday?.type === "LEAVE" || holiday?.type === "CLOSED") {
+        message = `${holiday.name} — no consultations this day`;
+      } else if (block && !block.scheduled) {
+        message = "No consultations scheduled this day";
+      } else if (day === state.meta?.today) {
+        message = "No slots left today — pick a future date";
+      }
+      select.innerHTML = `<option value="">${u.escapeHtml(message)}</option>`;
       return;
     }
     select.innerHTML = slots

@@ -93,20 +93,23 @@ CREATE TABLE IF NOT EXISTS clinic_holidays (
 );
 
 CREATE TABLE IF NOT EXISTS appointments (
-    id               INTEGER PRIMARY KEY AUTOINCREMENT,
-    patient_id       INTEGER NOT NULL REFERENCES patients(id),
-    doctor_id        INTEGER NOT NULL REFERENCES doctor_profiles(id),
-    appointment_date TEXT NOT NULL,
-    appointment_time TEXT NOT NULL,
-    reason           TEXT,
-    description      TEXT,
-    referred_by      TEXT,
-    token_number     INTEGER,
-    status           TEXT NOT NULL DEFAULT 'BOOKED',
-    emergency        INTEGER NOT NULL DEFAULT 0,
-    source           TEXT DEFAULT 'calendar',
-    patient_address  TEXT,
-    created_at       TEXT DEFAULT CURRENT_TIMESTAMP
+    id                  INTEGER PRIMARY KEY AUTOINCREMENT,
+    patient_id          INTEGER NOT NULL REFERENCES patients(id),
+    doctor_id           INTEGER NOT NULL REFERENCES doctor_profiles(id),
+    appointment_date    TEXT NOT NULL,
+    appointment_time    TEXT NOT NULL,
+    reason              TEXT,
+    description         TEXT,
+    referred_by         TEXT,
+    token_number        INTEGER,
+    status              TEXT NOT NULL DEFAULT 'BOOKED',
+    emergency           INTEGER NOT NULL DEFAULT 0,
+    source              TEXT DEFAULT 'calendar',
+    patient_address     TEXT,
+    created_at          TEXT DEFAULT CURRENT_TIMESTAMP,
+    notification_status TEXT NOT NULL DEFAULT 'pending',
+    arrived             INTEGER NOT NULL DEFAULT 0,
+    created_by          TEXT
 );
 
 CREATE UNIQUE INDEX IF NOT EXISTS uq_active_slot
@@ -315,8 +318,12 @@ class ProductionDataSource(DataSource):
         )
         params: list[Any] = [start.isoformat(), end.isoformat()]
         if doctor_id:
+            try:
+                identifier = int(doctor_id)
+            except (TypeError, ValueError):
+                return []
             query += " AND a.doctor_id = ?"
-            params.append(int(doctor_id))
+            params.append(identifier)
         query += " ORDER BY a.appointment_date, a.appointment_time, a.id"
 
         with self._connect() as conn:
@@ -324,9 +331,13 @@ class ProductionDataSource(DataSource):
         return [self._row_to_appointment(row) for row in rows]
 
     def get_appointment(self, appointment_id: str) -> Appointment | None:
+        try:
+            identifier = int(appointment_id)
+        except (TypeError, ValueError):
+            return None
         with self._connect() as conn:
             row = conn.execute(
-                _APPOINTMENT_SELECT + " WHERE a.id = ?", (int(appointment_id),)
+                _APPOINTMENT_SELECT + " WHERE a.id = ?", (identifier,)
             ).fetchone()
         return self._row_to_appointment(row) if row else None
 

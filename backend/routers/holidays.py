@@ -13,6 +13,7 @@ from ..datasource.factory import get_data_source
 from ..deps import Actor, get_actor, require_admin
 from ..domain import HOLIDAY_TYPES
 from ..services.calendar_service import today
+from ..validation import numeric_id
 
 router = APIRouter(prefix="/api", tags=["holidays"])
 
@@ -101,6 +102,7 @@ def delete_holiday(
     source: DataSource = Depends(get_data_source),
 ) -> dict:
     require_admin(actor)
+    holiday_id = numeric_id(holiday_id, label="Holiday")
     if not source.delete_holiday(holiday_id, actor=actor.label):
         raise HTTPException(status_code=404, detail="Holiday not found.")
     return {"deleted": True, "id": holiday_id}
@@ -184,6 +186,7 @@ def cancel_leave(
     source: DataSource = Depends(get_data_source),
 ) -> dict:
     doctor_id = _require_doctor(actor)
+    holiday_id = numeric_id(holiday_id, label="Leave")
     holiday = source.get_holiday(holiday_id)
     if (
         holiday is None

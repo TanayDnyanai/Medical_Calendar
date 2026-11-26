@@ -13,6 +13,11 @@ def test_health(client):
     assert response.json()["status"] == "ok"
 
 
+def test_malformed_ids_do_not_raise_server_errors(client):
+    assert client.get("/api/appointments/not-a-number", headers=headers("receptionist")).status_code == 404
+    assert client.get("/api/calendar", params={"from": "2026-12-01", "to": "2026-12-02", "doctor_id": "!!"}, headers=headers("receptionist")).status_code == 400
+
+
 def test_meta_lists_doctors_with_schedules(client):
     response = client.get("/api/meta")
     assert response.status_code == 200

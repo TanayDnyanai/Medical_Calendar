@@ -11,6 +11,7 @@ from __future__ import annotations
 import hashlib
 import importlib.util
 import json
+import os
 import re
 import sqlite3
 import threading
@@ -264,7 +265,19 @@ class LegacyDataSource(DataSource):
         if spec is None or spec.loader is None:  # pragma: no cover
             raise DataSourceError("Could not load receptionist database module")
         module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(module)
+        # database.py swaps to its Neon backend at import time when
+        # DATA_SOURCE=neon. This datasource is explicitly the legacy SQLite
+        # implementation, so force legacy mode while loading it regardless of
+        # the ambient environment (e.g. workspace .env.local in production).
+        previous_data_source = os.environ.get("DATA_SOURCE")
+        os.environ["DATA_SOURCE"] = "legacy"
+        try:
+            spec.loader.exec_module(module)
+        finally:
+            if previous_data_source is None:
+                os.environ.pop("DATA_SOURCE", None)
+            else:
+                os.environ["DATA_SOURCE"] = previous_data_source
         # Point the module at *our* database file before initialising. Its own
         # get_connection() is replaced here (never on disk) so calendar writes
         # wait for busy locks instead of failing immediately.
@@ -532,6 +545,10 @@ class LegacyDataSource(DataSource):
         return appointments
 
     def get_appointment(self, appointment_id: str) -> Appointment | None:
+        try:
+            identifier = int(appointment_id)
+        except (TypeError, ValueError):
+            return None
         with self._connect() as conn:
             row = conn.execute(
                 """
@@ -544,7 +561,7 @@ class LegacyDataSource(DataSource):
                 LEFT JOIN cal_appointment_extra x ON x.appointment_id = a.id
                 WHERE a.id = ?
                 """,
-                (int(appointment_id),),
+                (identifier,),
             ).fetchone()
         if not row:
             return None

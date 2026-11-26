@@ -25,8 +25,14 @@ def build_data_source() -> DataSource:
 
         return ProductionDataSource()
 
+    if config.DATA_SOURCE == "neon":
+        from .postgres import PostgresDataSource
+
+        return PostgresDataSource()
+
     raise DataSourceError(
-        f"Unknown DATA_SOURCE '{config.DATA_SOURCE}'. Expected 'legacy' or 'production'.",
+        "Unknown DATA_SOURCE "
+        f"'{config.DATA_SOURCE}'. Expected 'legacy', 'production' or 'neon'.",
         code="bad_config",
     )
 

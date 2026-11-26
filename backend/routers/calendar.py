@@ -27,6 +27,16 @@ def _validate_range(start: date, end: date) -> None:
         )
 
 
+def _parse_doctor_filter(value: str | None) -> str | None:
+    if value is None:
+        return None
+    text = value.strip()
+    # Legacy ids look like "dr-1"; production/Neon ids are numeric strings.
+    if not text or not all(char.isalnum() or char in "-_" for char in text):
+        raise HTTPException(status_code=400, detail="Invalid doctor_id.")
+    return text
+
+
 def _parse_statuses(value: str | None) -> set[AppointmentStatus] | None:
     if not value:
         return None
@@ -58,7 +68,7 @@ def get_calendar(
         source,
         start=start,
         end=end,
-        doctor_id=doctor_id,
+        doctor_id=_parse_doctor_filter(doctor_id),
         role=actor.role,
         actor_doctor_id=actor.doctor_id,
         statuses=_parse_statuses(status),
@@ -75,7 +85,7 @@ def get_day_grid(
     return calendar_service.get_day(
         source,
         day=day,
-        doctor_id=doctor_id,
+        doctor_id=_parse_doctor_filter(doctor_id),
         role=actor.role,
         actor_doctor_id=actor.doctor_id,
     )
@@ -100,7 +110,7 @@ def get_stats(
         source,
         start=start,
         end=end,
-        doctor_id=doctor_id,
+        doctor_id=_parse_doctor_filter(doctor_id),
         role=actor.role,
         actor_doctor_id=actor.doctor_id,
     )
