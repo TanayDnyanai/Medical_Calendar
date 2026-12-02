@@ -1,8 +1,7 @@
-"""Data source factory.
+"""Data source factory for the standalone calendar.
 
-The only place in the codebase that decides *which* storage implementation
-is active. Swap ``DATA_SOURCE=production`` once the production adapter
-exists; nothing else changes.
+Only Neon / Lakebase Postgres is supported. This keeps the service volatile
+and stateless: all state lives in Postgres, nothing on the app server.
 """
 
 from __future__ import annotations
@@ -15,24 +14,13 @@ _instance: DataSource | None = None
 
 
 def build_data_source() -> DataSource:
-    if config.DATA_SOURCE == "legacy":
-        from .legacy import LegacyDataSource
-
-        return LegacyDataSource()
-
-    if config.DATA_SOURCE == "production":
-        from .production import ProductionDataSource
-
-        return ProductionDataSource()
-
-    if config.DATA_SOURCE == "neon":
+    if config.NEON_DATABASE_URL:
         from .postgres import PostgresDataSource
 
         return PostgresDataSource()
 
     raise DataSourceError(
-        "Unknown DATA_SOURCE "
-        f"'{config.DATA_SOURCE}'. Expected 'legacy', 'production' or 'neon'.",
+        "DATABASE_URL is not set. Add the Neon connection string to .env.",
         code="bad_config",
     )
 
@@ -45,7 +33,7 @@ def get_data_source() -> DataSource:
 
 
 def set_data_source(source: DataSource) -> None:
-    """Used by tests and by future runtime configuration."""
+    """Used by tests."""
     global _instance
     _instance = source
 

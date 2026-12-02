@@ -1,6 +1,6 @@
 // Application shell: state, navigation, sidebar, modals and popovers.
 
-import { api, setAuth } from "./api.js";
+import { api, setAuth, setToken } from "./api.js";
 import * as u from "./util.js";
 import { renderMonth } from "./views/month.js";
 import { renderWeek } from "./views/week.js";
@@ -47,6 +47,12 @@ const state = {
   specializationFilter: "All",
   searchHistory: [],
   myLeaves: [],
+  integrated: false,
+  roleLocked: false,
+  identity: null,
+  patientPhone: null,
+  authTimer: null,
+  authHandled: false,
 };
 
 let toastTimer = null;
@@ -70,7 +76,7 @@ async function init() {
   try {
     state.meta = await api.meta();
   } catch (error) {
-    showFatal(`Could not reach the calendar API: ${error.message}`);
+    showFatal("Calendar is temporarily unavailable. Please refresh and try again.");
     return;
   }
 
@@ -86,7 +92,27 @@ async function init() {
   state.searchValue = "";
   state.specializationFilter = "All";
 
-  const role = params.get("role") || localStorage.getItem(STORAGE.role);
+  buildDoctorSelect();
+  syncControls();
+  bindGlobalEvents();
+
+  // Integrated mode: MediNexa owns identity. Wait for its postMessage token
+  // instead of reading a role from the URL or localStorage.
+  if (state.meta.flags?.auth_mode === "jwt") {
+    notifyParent("auth-ready", {}, true);
+    state.authTimer = setTimeout(() => {
+      if (state.authHandled) return;
+      showFatal("Open this calendar from MediNexa to authenticate.");
+    }, 10000);
+    return;
+  }
+
+  // `locked=1` means the portal owns identity; ignore the shared role picker
+  // and its remembered value so a doctor cannot switch into another view.
+  state.roleLocked = params.get("locked") === "1";
+  const role =
+    params.get("role") ||
+    (state.roleLocked ? null : localStorage.getItem(STORAGE.role));
   state.role = state.meta.roles.includes(role) ? role : "receptionist";
   state.doctorId = params.get("doctor") || null;
 
@@ -94,14 +120,84 @@ async function init() {
     state.doctorId = state.meta.doctors[0]?.id || null;
   }
 
-  buildDoctorSelect();
   syncControls();
-  bindGlobalEvents();
   await refresh();
 }
 
 function showFatal(message) {
   $("view").innerHTML = `<div class="empty-state">${u.escapeHtml(message)}</div>`;
+}
+
+function selectedDoctor() {
+  if (!state.meta?.doctors || !state.doctorId) return null;
+  return (
+    state.meta.doctors.find((doctor) => String(doctor.id) === String(state.doctorId)) ||
+    null
+  );
+}
+
+/** Monday-first index used by backend doctor schedules (0 = Monday). */
+function mondayWeekday(dateStr) {
+  const date = u.parseISO(dateStr);
+  return Number.isNaN(date.getTime()) ? -1 : (date.getDay() + 6) % 7;
+}
+
+function doctorWorksOn(doctor, dateStr) {
+  if (!doctor) return true;
+  const weekday = mondayWeekday(dateStr);
+  if (weekday < 0) return true;
+  const schedules = doctor.schedules || [];
+  if (!schedules.length) return true;
+  return schedules.some((schedule) => Number(schedule.weekday) === weekday);
+}
+
+function workingDaysText(doctor) {
+  const days = [
+    ...new Set((doctor?.schedules || []).map((item) => Number(item.weekday))),
+  ]
+    .filter((day) => day >= 0 && day <= 6)
+    .sort((a, b) => a - b);
+  if (!days.length) return "Not configured";
+  if (days.length === 7) return "Daily";
+  if (days.length === 6 && days[0] === 0 && days[5] === 5) {
+    return "Monday to Saturday";
+  }
+  return days.map((day) => u.WEEKDAYS_LONG[day]).join(", ");
+}
+
+function renderDoctorContext() {
+  const box = $("doctorContext");
+  if (!box) return;
+  const doctor = selectedDoctor();
+  if (!doctor) {
+    box.hidden = true;
+    box.innerHTML = "";
+    return;
+  }
+
+  const dayName = u.WEEKDAYS_LONG[mondayWeekday(state.date)] || "";
+  const works = doctorWorksOn(doctor, state.date);
+  const status = works
+    ? `${dayName} · in schedule`
+    : `Off on ${dayName} · works ${workingDaysText(doctor)}`;
+  const scope =
+    state.view === "week" ? "this week" : state.view === "month" ? "this period" : "this day";
+  const booked = state.stats?.total_appointments ?? 0;
+  const free = state.stats?.free_slots ?? 0;
+
+  box.innerHTML = `
+    <span class="dc-dot" style="background:${doctor.color}"></span>
+    <div class="dc-copy">
+      <strong>Viewing ${u.escapeHtml(doctor.full_name)}</strong>
+      <span>${u.escapeHtml(doctor.specialization)} ·
+        <span class="${works ? "" : "dc-off"}">${u.escapeHtml(status)}</span> ·
+        ${booked} booked / ${free} free ${scope}
+      </span>
+    </div>
+    ${state.role === "doctor"
+      ? ""
+      : `<button type="button" class="dc-clear" data-clear-doctor>Show all doctors</button>`}`;
+  box.hidden = false;
 }
 
 /* ============================================================
@@ -164,6 +260,9 @@ async function refresh() {
         : [];
     writeUrl();
     render();
+    if (state.integrated && state.role === "patient" && state.patientPhone) {
+      lookupPatient(state.patientPhone);
+    }
     if (!state.readySent) {
       state.readySent = true;
       notifyParent("ready", {
@@ -188,6 +287,7 @@ async function refresh() {
 function render() {
   $("rangeLabel").textContent = u.fmtRange(state.view, u.parseISO(state.date));
   renderStats();
+  renderDoctorContext();
   renderSidebar();
   renderView();
   syncControls();
@@ -234,6 +334,9 @@ function renderView() {
     canBook: canBook(),
     isPatient: state.role === "patient",
     isDoctor: state.role === "doctor",
+    selectedDoctor: selectedDoctor(),
+    doctorWorksOn,
+    workingDaysText,
     openEvent: openEventPopover,
     openBooking,
     goToDay,
@@ -471,7 +574,7 @@ async function openLeaveModal() {
 }
 
 function patientCardHtml() {
-  const phone = localStorage.getItem(STORAGE.phone) || "";
+  const phone = state.patientPhone || localStorage.getItem(STORAGE.phone) || "";
   return `<div class="panel">
       <h3 class="section-title">My appointments</h3>
       <div class="inline-form">
@@ -1448,6 +1551,7 @@ function setView(view) {
 }
 
 function setRole(role, doctorId) {
+  if (state.roleLocked) return refresh();
   state.role = role;
   localStorage.setItem(STORAGE.role, role);
 
@@ -1478,7 +1582,10 @@ function syncControls() {
   });
 
   $("roleSelect").value = state.role;
-  $("doctorSelect").hidden = state.role !== "doctor";
+  const identityLocked = state.integrated || state.roleLocked;
+  const rolePicker = $("roleSelect").closest("label");
+  if (rolePicker) rolePicker.hidden = identityLocked;
+  $("doctorSelect").hidden = state.role !== "doctor" || identityLocked;
   if (state.doctorId) $("doctorSelect").value = state.doctorId;
   $("newApptBtn").hidden = !canBook();
 
@@ -1489,7 +1596,12 @@ function syncControls() {
 }
 
 function writeUrl() {
+  if (state.integrated) {
+    history.replaceState(null, "", location.pathname);
+    return;
+  }
   const params = new URLSearchParams();
+  if (state.roleLocked) params.set("locked", "1");
   params.set("view", state.view);
   params.set("date", state.date);
   params.set("role", state.role);
@@ -1529,18 +1641,49 @@ function toast(message, type = "") {
    Embed bridge (iframe -> host page)
    ============================================================ */
 
-function notifyParent(type, payload = {}) {
-  if (!state.embedded || window.parent === window) return;
+function notifyParent(type, payload = {}, force = false) {
+  if ((!state.embedded && !force) || window.parent === window) return;
+  const target = state.meta?.flags?.medinexa_origin || location.origin;
   window.parent.postMessage(
     { source: "dnyanai-calendar", type, ...payload },
-    "*"
+    target
   );
 }
 
 function bindEmbedBridge() {
-  window.addEventListener("message", (event) => {
+  window.addEventListener("message", async (event) => {
     const data = event.data || {};
     if (data.source !== "dnyanai-calendar-host") return;
+    if (event.source !== window.parent) return;
+
+    const jwtMode = state.meta?.flags?.auth_mode === "jwt";
+    const allowedOrigin = state.meta?.flags?.medinexa_origin;
+    if (jwtMode && allowedOrigin && event.origin !== allowedOrigin) return;
+
+    if (jwtMode && data.type === "auth") {
+      if (state.authHandled || !data.token) return;
+      state.authHandled = true;
+      if (state.authTimer) clearTimeout(state.authTimer);
+
+      try {
+        setToken(data.token);
+        const me = await api.me();
+        if (!state.meta.roles.includes(me.role)) {
+          showFatal(`MediNexa role '${me.role}' has no calendar view.`);
+          return;
+        }
+        state.integrated = true;
+        state.identity = me;
+        state.role = me.role;
+        state.doctorId = me.doctorId || null;
+        state.patientPhone = me.patientPhone || null;
+        syncControls();
+        await refresh();
+      } catch (error) {
+        showFatal(`Calendar authentication failed: ${error.message}`);
+      }
+      return;
+    }
 
     if (data.type === "navigate" && data.date) {
       state.date = data.date;
@@ -1550,6 +1693,7 @@ function bindEmbedBridge() {
       refresh();
     } else if (
       data.type === "setRole" &&
+      !jwtMode &&
       state.meta.roles.includes(data.role)
     ) {
       setRole(data.role, data.doctor);
@@ -1558,6 +1702,35 @@ function bindEmbedBridge() {
 }
 
 function bindGlobalEvents() {
+  const sidebar = $("sidebar");
+  const sidebarToggle = $("sidebarToggleBtn");
+  const sidebarBackdrop = $("sidebarBackdrop");
+  const setSidebar = (open) => {
+    if (!sidebar || !sidebarToggle || !sidebarBackdrop) return;
+    sidebar.classList.toggle("mobile-open", open);
+    sidebarToggle.setAttribute("aria-expanded", String(open));
+    sidebarBackdrop.hidden = !open;
+  };
+  sidebarToggle?.addEventListener("click", () =>
+    setSidebar(!sidebar.classList.contains("mobile-open"))
+  );
+  sidebarBackdrop?.addEventListener("click", () => setSidebar(false));
+  $("doctorContext")?.addEventListener("click", (event) => {
+    if (event.target.closest("[data-clear-doctor]")) chooseAllDoctors();
+  });
+  let wasPhone = window.matchMedia("(max-width: 700px)").matches;
+  window.addEventListener("resize", () => {
+    if (window.innerWidth > 900) setSidebar(false);
+    // The phone renderers (week agenda / compact day columns) are chosen at
+    // render time, so re-render when a resize crosses the phone breakpoint.
+    const isPhone = window.matchMedia("(max-width: 700px)").matches;
+    if (isPhone !== wasPhone) {
+      wasPhone = isPhone;
+      closePopover();
+      renderView();
+    }
+  });
+
   $("todayBtn").addEventListener("click", () => {
     state.date = state.meta.today;
     refresh();
@@ -1569,9 +1742,13 @@ function bindGlobalEvents() {
     node.addEventListener("click", () => setView(node.dataset.view));
   });
 
-  $("roleSelect").addEventListener("change", (event) => setRole(event.target.value));
+  $("roleSelect").addEventListener("change", (event) => {
+    if (state.roleLocked) return;
+    setRole(event.target.value);
+  });
 
   $("doctorSelect").addEventListener("change", (event) => {
+    if (state.roleLocked) return;
     state.doctorId = event.target.value;
     refresh();
   });
@@ -1782,13 +1959,17 @@ function renderSearchDropdown() {
     ? `<div class="dropdown-list">
         ${allDoctorsDropdownItem()}
         ${results
-          .map(
-            (doctor) => `<button type="button" class="dropdown-item" data-result="${doctor.id}">
+          .map((doctor) => {
+            const off = !doctorWorksOn(doctor, state.date);
+            const shortDay = u.WEEKDAYS_SHORT[mondayWeekday(state.date)] || "";
+            const spec = `${doctor.specialization}${off ? ` · Off ${shortDay}` : ""}`;
+            return `<button type="button" class="dropdown-item${off ? " doctor-off" : ""}"
+                data-result="${doctor.id}">
               <span class="swatch" style="background:${doctor.color}"></span>
               <span class="result-name">${u.escapeHtml(doctor.full_name)}</span>
-              <span class="result-spec">${u.escapeHtml(doctor.specialization)}</span>
-            </button>`
-          )
+              <span class="result-spec${off ? " off" : ""}">${u.escapeHtml(spec)}</span>
+            </button>`;
+          })
           .join("")}
       </div>`
     : `<div class="dropdown-list">${allDoctorsDropdownItem()}</div>

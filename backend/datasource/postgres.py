@@ -1,18 +1,14 @@
-"""Neon / Lakebase Postgres data source.
+"""Neon / Lakebase Postgres data source for the standalone calendar.
 
-This is the real production adapter for the calendar. It speaks the same
-schema as ``production.py`` (``users``, ``patients``, ``doctor_profiles``,
-``appointments``, plus schedules, holidays and audit log) but uses Postgres
-types, constraints and a connection pool instead of SQLite.
-
-Enable with ``DATA_SOURCE=neon`` and ``DATABASE_URL`` (the pooled Neon URL).
-``DATABASE_URL_UNPOOLED`` is used for schema setup when available.
+Volatile by design: the app server holds no sessions or cached identity.
+Every request is authorised by JWT and all state lives in Postgres.
 """
 
 from __future__ import annotations
 
 import json
 import threading
+import time
 from datetime import date, datetime, time, timedelta
 from functools import wraps
 from typing import Any
@@ -36,11 +32,7 @@ from ..domain import (
     address_to_json,
 )
 from .base import DataSource
-from .legacy import parse_available_days
-
-# Canonical schema lives in one place so every backend shares the same contract.
-# Re-exported here for compatibility with existing imports and tests.
-from ..schema import SCHEMA  # noqa: F401,E402
+from ..schema import MIGRATIONS, SCHEMA  # noqa: F401
 
 _ACTIVE_SQL = "('BOOKED', 'CONFIRMED', 'CHECKED_IN')"
 
@@ -92,21 +84,17 @@ _WRITE_RETRY_ERRORS = (SerializationFailure, DeadlockDetected) + _CONNECTION_ERR
 
 
 def _retry_stale_connection(fn: Any) -> Any:
-    """Retry once when Neon closes an idle pooled connection mid-request.
-
-    The pool discards a broken connection when it is returned, so the second
-    attempt gets a fresh one. Without this, the server's idle timeout surfaces
-    to users as a random 500 on an otherwise healthy endpoint.
-    """
+    """Retry once when Neon closes an idle pooled connection mid-request."""
 
     @wraps(fn)
     def wrapper(*args: Any, **kwargs: Any) -> Any:
-        for attempt in range(2):
+        for attempt in range(3):
             try:
                 return fn(*args, **kwargs)
             except _CONNECTION_ERRORS:
-                if attempt == 1:
+                if attempt == 2:
                     raise
+                time.sleep(0.25 * (attempt + 1))
         raise AssertionError("unreachable")
 
     return wrapper
@@ -117,62 +105,54 @@ class PostgresDataSource(DataSource):
         self.dsn = dsn or config.NEON_DATABASE_URL
         if not self.dsn:
             raise DataSourceError(
-                "DATABASE_URL is not set. Add the Neon connection string to .env.local.",
+                "DATABASE_URL is not set. Add the Neon connection string to .env.",
                 code="bad_config",
             )
-        self.unpooled_dsn = (
-            unpooled_dsn or config.NEON_DATABASE_URL_UNPOOLED or self.dsn
-        )
-        # Reads use autocommit: on Neon every round trip costs ~70ms, so an
-        # implicit BEGIN/COMMIT per read adds ~150ms per borrow. Writes keep
-        # implicit transactions because they rely on pg_advisory_xact_lock and
-        # need multi-statement atomicity.
+        self.unpooled_dsn = unpooled_dsn or config.NEON_DATABASE_URL_UNPOOLED or self.dsn
+
         self._pool = ConnectionPool(
             conninfo=self.dsn,
             kwargs={"row_factory": rows.dict_row, "autocommit": True},
             min_size=2,
             max_size=8,
-            timeout=10,
+            timeout=15,
             open=True,
+            check=ConnectionPool.check_connection,
         )
         self._write_pool = ConnectionPool(
             conninfo=self.dsn,
             kwargs={"row_factory": rows.dict_row, "autocommit": False},
             min_size=1,
             max_size=4,
-            timeout=10,
+            timeout=15,
             open=True,
+            check=ConnectionPool.check_connection,
         )
         self._write_lock = threading.RLock()
+        self._closed = False
         self._init_schema()
 
-    # -- plumbing ----------------------------------------------------------
-
     def _connect(self) -> Any:
-        """Read-only connection (no implicit BEGIN/COMMIT round trips)."""
         return self._pool.connection()
 
     def _write_connect(self) -> Any:
-        """Transactional connection for writes and advisory locks."""
         return self._write_pool.connection()
 
     def close(self) -> None:
-        """Release pool threads on shutdown (safe to call more than once)."""
-        if getattr(self, "_closed", False):
+        if self._closed:
             return
         self._closed = True
         self._pool.close()
         self._write_pool.close()
 
     def _init_schema(self) -> None:
-        # DDL goes through the direct (unpooled) endpoint when configured.
         with psycopg.connect(
             self.unpooled_dsn, row_factory=rows.dict_row, autocommit=True
         ) as conn:
             conn.execute(SCHEMA)
+            conn.execute(MIGRATIONS)
 
     def _run_write(self, operation: Any) -> Any:
-        """Serialize local writes and retry Postgres serialization conflicts."""
         with self._write_lock:
             for attempt in range(3):
                 try:
@@ -199,6 +179,7 @@ class PostgresDataSource(DataSource):
 
     # -- reference data ----------------------------------------------------
 
+    @_retry_stale_connection
     def get_clinic_info(self) -> dict[str, Any]:
         return {
             "name": "DnyanAI Hospital",
@@ -209,9 +190,6 @@ class PostgresDataSource(DataSource):
 
     @_retry_stale_connection
     def get_doctors(self) -> list[Doctor]:
-        # One round trip instead of two: join profiles and schedules. On Neon
-        # each query costs ~70ms, so this halves the cost of every endpoint
-        # that renders doctors.
         with self._connect() as conn:
             rows_ = conn.execute(
                 """
@@ -258,11 +236,34 @@ class PostgresDataSource(DataSource):
                 )
         return doctors
 
+    @_retry_stale_connection
     def get_doctor(self, doctor_id: str) -> Doctor | None:
         for doctor in self.get_doctors():
             if doctor.id == str(doctor_id):
                 return doctor
         return None
+
+    @_retry_stale_connection
+    def get_doctor_id_by_medinexa_user_id(self, medinexa_user_id: str) -> str | None:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT id FROM doctor_profiles WHERE medinexa_user_id = %s",
+                (str(medinexa_user_id),),
+            ).fetchone()
+        return str(row["id"]) if row else None
+
+    @_retry_stale_connection
+    def get_patient_phone_by_medinexa_user_id(self, medinexa_user_id: str) -> str | None:
+        with self._connect() as conn:
+            row = conn.execute(
+                """
+                SELECT patient_phone
+                FROM patient_profiles
+                WHERE user_id = %s AND patient_phone IS NOT NULL
+                """,
+                (str(medinexa_user_id),),
+            ).fetchone()
+        return str(row["patient_phone"]) if row else None
 
     # -- appointments ------------------------------------------------------
 
@@ -328,6 +329,7 @@ class PostgresDataSource(DataSource):
             ).fetchone()
         return self._row_to_appointment(row) if row else None
 
+    @_retry_stale_connection
     def get_day_grid(
         self, day: date, doctor_id: str | None = None
     ) -> dict[str, Any]:
@@ -547,7 +549,7 @@ class PostgresDataSource(DataSource):
 
         appointment_id = self._run_write(operation)
         appointment = self.get_appointment(str(appointment_id))
-        if appointment is None:  # pragma: no cover - defensive
+        if appointment is None:
             raise DataSourceError("Appointment was not saved.", code="write_failed")
         return appointment
 
@@ -602,7 +604,7 @@ class PostgresDataSource(DataSource):
 
         new_id = self._run_write(operation)
         moved = self.get_appointment(str(new_id))
-        if moved is None:  # pragma: no cover - defensive
+        if moved is None:
             raise DataSourceError("Reschedule failed.", code="write_failed")
         return moved
 
@@ -631,7 +633,7 @@ class PostgresDataSource(DataSource):
 
         self._run_write(operation)
         updated = self.get_appointment(appointment_id)
-        if updated is None:  # pragma: no cover - defensive
+        if updated is None:
             raise DataSourceError("Update failed.", code="write_failed")
         return updated
 
@@ -866,7 +868,9 @@ class PostgresDataSource(DataSource):
                 ).fetchone()
                 doctor_id = int(doctor_row["id"])
 
-                for schedule in self._schedules_for(parse_available_days(available_days)):
+                # available_days format: "Mon,Wed,Fri" or "0,2,4"
+                weekdays = self._parse_available_days(available_days)
+                for schedule in self._schedules_for(weekdays):
                     conn.execute(
                         "INSERT INTO doctor_schedules "
                         "(doctor_id, weekday, start_time, end_time, slot_minutes) "
@@ -886,9 +890,32 @@ class PostgresDataSource(DataSource):
 
         doctor_id = self._run_write(operation)
         doctor = self.get_doctor(str(doctor_id))
-        if doctor is None:  # pragma: no cover - defensive
+        if doctor is None:
             raise DataSourceError("Doctor was not saved.", code="write_failed")
         return doctor
+
+    @staticmethod
+    def _parse_available_days(available_days: str) -> set[int]:
+        days: set[int] = set()
+        for token in available_days.replace(",", " ").split():
+            token = token.strip()
+            if not token:
+                continue
+            # Try numeric weekday (0=Mon ... 6=Sun)
+            try:
+                days.add(int(token))
+                continue
+            except ValueError:
+                pass
+            # Try short name
+            name_map = {
+                "mon": 0, "tue": 1, "wed": 2, "thu": 3,
+                "fri": 4, "sat": 5, "sun": 6,
+            }
+            key = token[:3].lower()
+            if key in name_map:
+                days.add(name_map[key])
+        return days or set(config.CLINIC_OPEN_WEEKDAYS)
 
     def update_doctor(
         self,
@@ -909,14 +936,13 @@ class PostgresDataSource(DataSource):
                         "UPDATE doctor_profiles SET specialization = %s WHERE id = %s",
                         (specialization, int(doctor_id)),
                     )
-                if available_days:
+                if available_days is not None:
+                    weekdays = self._parse_available_days(available_days)
                     conn.execute(
                         "DELETE FROM doctor_schedules WHERE doctor_id = %s",
                         (int(doctor_id),),
                     )
-                    for schedule in self._schedules_for(
-                        parse_available_days(available_days)
-                    ):
+                    for schedule in self._schedules_for(weekdays):
                         conn.execute(
                             "INSERT INTO doctor_schedules "
                             "(doctor_id, weekday, start_time, end_time, slot_minutes) "
@@ -940,7 +966,7 @@ class PostgresDataSource(DataSource):
 
         self._run_write(operation)
         updated = self.get_doctor(doctor_id)
-        if updated is None:  # pragma: no cover - defensive
+        if updated is None:
             raise DataSourceError("Doctor not found.", code="not_found")
         return updated
 

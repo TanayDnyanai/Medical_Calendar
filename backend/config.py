@@ -1,7 +1,11 @@
-"""Configuration for the medical calendar service.
+"""Configuration for the standalone DnyanAI Clinic Calendar service.
 
-Everything environment-specific lives here so the rest of the codebase
-can stay storage-agnostic.
+The calendar is stateless (volatile): no sessions are kept server-side.
+Every request is authorised by verifying a JWT from the host HMS app, and
+all state lives in Neon / Lakebase Postgres.
+
+Only Neon is supported here. Set ``DATABASE_URL`` (pooled) and
+``DATABASE_URL_UNPOOLED`` (direct, used for schema setup).
 """
 
 from __future__ import annotations
@@ -10,28 +14,14 @@ import os
 from datetime import time, timedelta, timezone
 from pathlib import Path
 
-BASE_DIR = Path(__file__).resolve().parent.parent  # medical_calendar/
-WORKSPACE_DIR = BASE_DIR.parent  # Voice_Agent/
+BASE_DIR = Path(__file__).resolve().parent.parent  # calendar-service/
 
-try:  # .env files are optional
+try:  # .env files are optional, never required in production
     from dotenv import load_dotenv
 
-    # App-local config wins; Neon writes the connection strings to the
-    # workspace-level .env.local when `neon deploy` / `neon env pull` runs.
     load_dotenv(BASE_DIR / ".env", override=False)
-    load_dotenv(WORKSPACE_DIR / ".env.local", override=False)
-    load_dotenv(WORKSPACE_DIR / ".env", override=False)
 except Exception:  # pragma: no cover - dotenv is a soft dependency
     pass
-
-
-def _path(value: str | None, default: Path) -> Path:
-    if not value:
-        return default.resolve()
-    candidate = Path(value).expanduser()
-    if not candidate.is_absolute():
-        candidate = (BASE_DIR / candidate).resolve()
-    return candidate
 
 
 def _bool(value: str | None, default: bool = False) -> bool:
@@ -49,23 +39,10 @@ def _int(value: str | None, default: int) -> int:
 
 # --- Storage -------------------------------------------------------------
 
-DATA_SOURCE = os.getenv("DATA_SOURCE", "legacy").strip().lower()
+# Kept for diagnostics; this service is Neon-only.
+DATA_SOURCE = "neon"
 
-RECEPTIONIST_DIR = _path(
-    os.getenv("RECEPTIONIST_DIR"),
-    WORKSPACE_DIR / "medical-receptionist",
-)
-CLINIC_DB_PATH = _path(
-    os.getenv("CLINIC_DB_PATH"),
-    RECEPTIONIST_DIR / "clinic.db",
-)
-# Only used when DATA_SOURCE=production (the reference adapter uses SQLite).
-PRODUCTION_DB_PATH = _path(
-    os.getenv("PRODUCTION_DB_PATH"),
-    BASE_DIR / "production.db",
-)
-# Written to the workspace .env.local by `neon deploy`. The pooled URL serves
-# app traffic; the unpooled URL is used for DDL/schema setup.
+# Pooled URL serves app traffic; the direct URL is used for DDL/schema setup.
 NEON_DATABASE_URL = os.getenv("DATABASE_URL", "").strip()
 NEON_DATABASE_URL_UNPOOLED = os.getenv("DATABASE_URL_UNPOOLED", "").strip()
 
@@ -80,7 +57,7 @@ CLINIC_SESSIONS: tuple[tuple[time, time], ...] = (
     (time(14, 0), time(17, 0)),
 )
 
-# Monday=0 ... Sunday=6. Legacy clinics run Monday to Saturday.
+# Monday=0 ... Sunday=6. Clinics run Monday to Saturday by default.
 CLINIC_OPEN_WEEKDAYS: tuple[int, ...] = (0, 1, 2, 3, 4, 5)
 
 _OFFSET_MINUTES = _int(os.getenv("CLINIC_TIMEZONE_OFFSET_MINUTES"), 330)
@@ -94,13 +71,33 @@ ALLOW_DOCTOR_STATUS_UPDATES = _bool(os.getenv("ALLOW_DOCTOR_STATUS_UPDATES"), Tr
 
 # --- Server --------------------------------------------------------------
 
-APP_HOST = os.getenv("APP_HOST", "127.0.0.1")
+APP_HOST = os.getenv("APP_HOST", "0.0.0.0")
 APP_PORT = _int(os.getenv("APP_PORT"), 8100)
+
+# Explicit allowlist only. The embed iframe calls the same origin, so the
+# HMS origin must be listed if it calls the API directly.
 CORS_ORIGINS = [
     origin.strip()
-    for origin in os.getenv("CORS_ORIGINS", "*").split(",")
+    for origin in os.getenv("CORS_ORIGINS", "").split(",")
     if origin.strip()
 ]
+
+# --- Authentication ------------------------------------------------------
+
+# "jwt" (default) verifies a host-issued JWT on every request and ignores
+# browser-supplied role headers. "demo" is for local development only.
+AUTH_MODE = os.getenv("AUTH_MODE", "jwt").strip().lower()
+JWT_SECRET = os.getenv("JWT_SECRET", "").strip()
+JWT_ISSUER = os.getenv("JWT_ISSUER", "").strip() or None
+JWT_AUDIENCE = os.getenv("JWT_AUDIENCE", "").strip() or None
+_JWT_ALGORITHMS = {"HS256", "HS384", "HS512"}
+JWT_ALGORITHM = (os.getenv("JWT_ALGORITHM", "HS384").strip() or "HS384").upper()
+if JWT_ALGORITHM not in _JWT_ALGORITHMS:
+    # Never allow "none" or an asymmetric algorithm to slip in by config.
+    JWT_ALGORITHM = "HS384"
+
+# The HMS origin allowed to post the auth token into the embed iframe.
+MEDINEXA_ORIGIN = os.getenv("MEDINEXA_ORIGIN", "").strip() or None
 
 ROLES = ("patient", "receptionist", "doctor", "admin")
 STAFF_ROLES = ("receptionist", "admin")
@@ -119,3 +116,29 @@ DOCTOR_COLORS = (
     "#a142f4",
     "#f29900",
 )
+
+__all__ = [
+    "BASE_DIR",
+    "DATA_SOURCE",
+    "NEON_DATABASE_URL",
+    "NEON_DATABASE_URL_UNPOOLED",
+    "SLOT_MINUTES",
+    "CLINIC_SESSIONS",
+    "CLINIC_OPEN_WEEKDAYS",
+    "CLINIC_TZ",
+    "CLINIC_TIMEZONE_LABEL",
+    "ALLOW_PATIENT_BOOKING",
+    "ALLOW_DOCTOR_STATUS_UPDATES",
+    "APP_HOST",
+    "APP_PORT",
+    "CORS_ORIGINS",
+    "AUTH_MODE",
+    "JWT_SECRET",
+    "JWT_ISSUER",
+    "JWT_AUDIENCE",
+    "JWT_ALGORITHM",
+    "MEDINEXA_ORIGIN",
+    "ROLES",
+    "STAFF_ROLES",
+    "DOCTOR_COLORS",
+]

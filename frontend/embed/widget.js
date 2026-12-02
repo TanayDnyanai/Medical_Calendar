@@ -5,11 +5,17 @@
  * never collide with the calendar.
  *
  *   <div id="clinic-calendar"></div>
- *   <script src="http://localhost:8100/embed/widget.js"
+ *   <script src="https://calendar-service.example.com/embed/widget.js"
  *           data-role="patient"
  *           data-view="week"
  *           data-doctor="dr-rajesh-sharma"
+ *           data-token="JWT_FROM_HOST_AUTH"
  *           data-height="720"></script>
+ *
+ * The token is NEVER placed in the iframe URL. The calendar asks the host
+ * for credentials with an `auth-ready` message, and the widget replies with
+ * a private postMessage targeted at the calendar origin. That keeps the JWT
+ * out of browser history, server logs and Referer headers.
  *
  * Events (bubbling CustomEvents on the mount element):
  *   clinic-calendar:ready
@@ -18,8 +24,11 @@
  *   clinic-calendar:appointmentChanged
  *   clinic-calendar:error
  *
- * Imperative API: window.ClinicCalendar.navigate("2026-11-20", "day")
- *                 window.ClinicCalendar.refresh()
+ * Imperative API:
+ *   window.ClinicCalendar.navigate("2026-12-02", "day")
+ *   window.ClinicCalendar.refresh()
+ *   window.ClinicCalendar.setToken(newJwt)
+ *   window.ClinicCalendar.close()
  */
 (function () {
   "use strict";
@@ -59,10 +68,12 @@
     if (options.view) params.set("view", options.view);
     if (options.doctor) params.set("doctor", options.doctor);
     if (options.date) params.set("date", options.date);
+    // NOTE: the token is deliberately not a URL parameter.
     return origin + "/embed?" + params.toString();
   }
 
   function mount(target, options) {
+    options = options || {};
     var element =
       typeof target === "string" ? document.getElementById(target) : target;
     if (!element) {
@@ -91,7 +102,13 @@
     element.appendChild(frame);
     element.dataset.clinicCalendarMounted = "1";
 
-    var instance = { element: element, frame: frame, origin: origin, options: options };
+    var instance = {
+      element: element,
+      frame: frame,
+      origin: origin,
+      options: options,
+      token: options.token || null,
+    };
     instances.push(instance);
 
     function post(message) {
@@ -103,6 +120,10 @@
       }
     }
 
+    function sendToken() {
+      if (instance.token) post({ type: "auth", token: instance.token });
+    }
+
     instance.navigate = function (date, view) {
       post({ type: "navigate", date: date, view: view });
     };
@@ -112,11 +133,28 @@
     instance.setRole = function (role, doctor) {
       post({ type: "setRole", role: role, doctor: doctor });
     };
+    instance.setToken = function (token) {
+      instance.token = token || null;
+      sendToken();
+    };
+    instance.close = function () {
+      frame.remove();
+      element.dataset.clinicCalendarMounted = "0";
+      var index = instances.indexOf(instance);
+      if (index !== -1) instances.splice(index, 1);
+    };
 
     window.addEventListener("message", function (event) {
       if (event.source !== frame.contentWindow) return;
+      if (event.origin !== origin) return;
       var data = event.data || {};
       if (data.source !== SOURCE) return;
+
+      // The calendar booted and is waiting for credentials.
+      if (data.type === "auth-ready") {
+        sendToken();
+        return;
+      }
 
       var detail = Object.assign({ instance: instance }, data);
       var custom = new CustomEvent("clinic-calendar:" + data.type, {
@@ -133,12 +171,16 @@
 
   function autoMount() {
     var script = SCRIPT;
+    // Hosts that manage a popup themselves set data-auto="false" and call
+    // window.ClinicCalendar.mount(...) when the popup opens.
+    if (script && script.getAttribute("data-auto") === "false") return;
     var options = {};
     if (script) {
       options.role = script.getAttribute("data-role") || "patient";
       options.view = script.getAttribute("data-view") || "week";
       options.doctor = script.getAttribute("data-doctor") || undefined;
       options.date = script.getAttribute("data-date") || undefined;
+      options.token = script.getAttribute("data-token") || undefined;
       options.height = script.getAttribute("data-height") || undefined;
       options.title = script.getAttribute("data-title") || undefined;
       options.radius = script.getAttribute("data-radius") || undefined;
@@ -179,6 +221,17 @@
       instances.forEach(function (instance) {
         instance.setRole(role, doctor);
       });
+    },
+    setToken: function (token) {
+      instances.forEach(function (instance) {
+        instance.setToken(token);
+      });
+    },
+    close: function () {
+      instances.slice().forEach(function (instance) {
+        instance.close();
+      });
+      instances = [];
     },
     instances: instances,
   };
