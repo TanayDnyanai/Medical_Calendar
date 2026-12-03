@@ -1,6 +1,9 @@
 // Thin fetch wrapper that injects the demo role headers.
+// When the calendar is mounted under the portal, API calls need the prefix.
+const API_ROOT = location.pathname.startsWith("/calendar/") ? "/calendar" : "";
 
 let auth = { role: "receptionist", doctorId: null };
+let token = null;
 
 export function setAuth(next) {
   auth = { ...auth, ...next };
@@ -8,6 +11,16 @@ export function setAuth(next) {
 
 export function currentAuth() {
   return { ...auth };
+}
+
+// Once a MediNexa JWT is available, demo role headers must never be sent:
+// the backend derives the actor from the signature, not from the browser.
+export function setToken(value) {
+  token = value || null;
+}
+
+export function currentToken() {
+  return token;
 }
 
 function qs(params) {
@@ -21,30 +34,59 @@ function qs(params) {
   return text ? `?${text}` : "";
 }
 
+const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
 async function request(path, { method = "GET", body } = {}) {
-  const headers = { "X-Role": auth.role };
-  if (auth.doctorId) headers["X-Doctor-Id"] = auth.doctorId;
+  const headers = {};
+  if (token) {
+    headers["Authorization"] = `Bearer ${token}`;
+  } else {
+    headers["X-Role"] = auth.role;
+    if (auth.doctorId) headers["X-Doctor-Id"] = auth.doctorId;
+  }
   if (body !== undefined) headers["Content-Type"] = "application/json";
 
-  const response = await fetch(path, {
-    method,
-    headers,
-    body: body !== undefined ? JSON.stringify(body) : undefined,
-  });
+  // Reads are safe to retry; writes are not. Neon can briefly drop a pooled
+  // connection during failover, so one short retry prevents a visible 500.
+  const attempts = method === "GET" ? 3 : 1;
 
-  const payload = await response.json().catch(() => ({}));
-  if (!response.ok) {
-    const error = new Error(payload.detail || `Request failed (${response.status})`);
-    error.code = payload.code;
-    error.status = response.status;
-    error.payload = payload;
-    throw error;
+  for (let attempt = 0; attempt < attempts; attempt += 1) {
+    try {
+      const response = await fetch(`${API_ROOT}${path}`, {
+        method,
+        headers,
+        body: body !== undefined ? JSON.stringify(body) : undefined,
+      });
+
+      const payload = await response.json().catch(() => ({}));
+      if (response.ok) return payload;
+
+      const error = new Error(payload.detail || `Request failed (${response.status})`);
+      error.code = payload.code;
+      error.status = response.status;
+      error.payload = payload;
+
+      const retryable = method === "GET" && [500, 502, 503, 504].includes(response.status);
+      if (retryable && attempt < attempts - 1) {
+        await wait(250 * (attempt + 1));
+        continue;
+      }
+      throw error;
+    } catch (error) {
+      const networkFailure = error.status === undefined;
+      if (method === "GET" && networkFailure && attempt < attempts - 1) {
+        await wait(250 * (attempt + 1));
+        continue;
+      }
+      throw error;
+    }
   }
-  return payload;
 }
 
 export const api = {
   meta: () => request("/api/meta"),
+
+  me: () => request("/api/me"),
 
   calendar: (from, to, extra = {}) =>
     request(`/api/calendar${qs({ from, to, ...extra })}`),

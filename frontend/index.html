@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>DnyanAI · Clinic Calendar</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%231a73e8'/%3E%3Cpath d='M16 8v16M8 16h16' stroke='white' stroke-width='3.5' stroke-linecap='round'/%3E%3C/svg%3E">
-  <link rel="stylesheet" href="/static/css/app.css">
+  <link rel="stylesheet" href="static/css/app.css">
 </head>
 <body>
   <div class="app">
@@ -19,6 +19,8 @@
       </div>
 
       <div class="toolbar">
+        <button class="icon-btn sidebar-toggle" id="sidebarToggleBtn"
+                aria-label="Open filters" aria-expanded="false">☰</button>
         <button class="btn ghost" id="todayBtn">Today</button>
         <div class="nav-group">
           <button class="icon-btn" id="prevBtn" aria-label="Previous">‹</button>
@@ -63,6 +65,8 @@
 
     <div class="stats-strip" id="statsStrip"></div>
 
+    <div class="doctor-context" id="doctorContext" hidden></div>
+
     <main class="layout">
       <aside class="sidebar" id="sidebar"></aside>
       <section class="view" id="view">
@@ -70,6 +74,8 @@
       </section>
     </main>
   </div>
+
+  <div class="sidebar-backdrop" id="sidebarBackdrop" hidden></div>
 
   <div class="popover" id="popover" hidden></div>
 
@@ -79,6 +85,6 @@
 
   <div class="toast" id="toast" hidden></div>
 
-  <script type="module" src="/static/js/app.js"></script>
+  <script type="module" src="static/js/app.js"></script>
 </body>
 </html>

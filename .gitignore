@@ -1,14 +1,23 @@
+# Secrets
+.env
+.env.*
+!.env.example
+
+# Python
 __pycache__/
 *.py[cod]
 .venv/
 venv/
-.env
-.env.local
 .pytest_cache/
-*.db
-*.db-journal
-*.db-wal
-*.db-shm
+.mypy_cache/
+.ruff_cache/
+
+# Local backups / scratch
+.backup_*/
 *.log
+
+# OS / editor
 .DS_Store
 Thumbs.db
+.idea/
+.vscode/
