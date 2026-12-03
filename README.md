@@ -232,3 +232,15 @@ The Dockerfile listens on **7860** to match the Hugging Face Space config
 On Hugging Face, add the environment variables as Space **secrets/variables**
 rather than committing an `.env` file.
 
+### Automatic deploy from GitHub
+
+Pushes to `main` in `TanayDnyanai/Medical_Calendar` are mirrored to the Space
+`DnyanAIhelpme/Medical_Calendar_HMS` by
+`.github/workflows/deploy-hf-space.yml`. So pushing to the company repo is
+enough to update the live calendar.
+
+One-time setup: add a repository secret named `HF_TOKEN`
+(Settings → Secrets and variables → Actions) holding a Hugging Face token with
+**write** access to the Space. After that, merging to `main` rebuilds the Space
+automatically.
+

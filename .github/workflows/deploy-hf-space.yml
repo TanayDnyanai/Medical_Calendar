@@ -1,0 +1,38 @@
+name: Deploy calendar to Hugging Face Space
+
+# Every push to main mirrors the repo to the Hugging Face Docker Space, so
+# "push to the company repo" is enough to update the live calendar.
+#
+# One-time setup: add a repository secret named HF_TOKEN with a Hugging Face
+# token that has write access to the Space.
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: hf-space-deploy
+  cancel-in-progress: true
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Push main to the Space
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          SPACE: DnyanAIhelpme/Medical_Calendar_HMS
+        run: |
+          set -euo pipefail
+          if [ -z "${HF_TOKEN:-}" ]; then
+            echo "::error::Add an HF_TOKEN repository secret with write access to the Space."
+            exit 1
+          fi
+          git config --global credential.helper store
+          printf 'https://user:%s@huggingface.co\n' "$HF_TOKEN" > "$HOME/.git-credentials"
+          git push --force "https://huggingface.co/spaces/${SPACE}" HEAD:main
