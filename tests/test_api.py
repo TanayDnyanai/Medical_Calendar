@@ -145,7 +145,20 @@ def test_admin_can_create_holiday(client, jwt_settings):
 
 
 def test_embed_assets_are_served(client):
-    assert client.get("/embed").status_code == 200
+    page = client.get("/embed")
+    assert page.status_code == 200
+    assert 'id="embedCloseBtn"' in page.text
+
     widget = client.get("/embed/widget.js")
     assert widget.status_code == 200
     assert "javascript" in widget.headers["content-type"]
+    assert 'data.type === "close"' in widget.text
+    assert "instance.close()" in widget.text
+
+    app_js = client.get("/static/js/app.js")
+    assert app_js.status_code == 200
+    assert 'notifyParent("close"' in app_js.text
+
+    css = client.get("/static/css/app.css")
+    assert css.status_code == 200
+    assert ".embed-mode .embed-close" in css.text

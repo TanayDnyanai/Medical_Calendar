@@ -162,6 +162,10 @@ document.getElementById("clinic-calendar").addEventListener(
 );
 ```
 
+In embed mode the calendar renders its own **✕** in the top-right. Clicking it
+removes the iframe and fires `clinic-calendar:close`, so the host can hide its
+modal.
+
 ### Popup that opens and closes
 
 Load the widget with `data-auto="false"`, then mount when the popup opens and
@@ -189,6 +193,13 @@ close when it closes. Pass a **fresh** token each time:
     window.ClinicCalendar.close();
     document.getElementById("calendar-modal").hidden = true;
   }
+
+  // The calendar's own ✕ already removed the iframe; just hide the modal.
+  document
+    .getElementById("clinic-calendar")
+    .addEventListener("clinic-calendar:close", () => {
+      document.getElementById("calendar-modal").hidden = true;
+    });
 </script>
 ```
 

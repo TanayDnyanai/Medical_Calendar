@@ -1651,6 +1651,13 @@ function notifyParent(type, payload = {}, force = false) {
 }
 
 function bindEmbedBridge() {
+  // The in-popup ✕ asks the host page to dismiss its modal. The widget also
+  // removes the iframe, so the calendar is gone even if the host only listens
+  // for the event to hide its own overlay.
+  $("embedCloseBtn")?.addEventListener("click", () =>
+    notifyParent("close", {}, true)
+  );
+
   window.addEventListener("message", async (event) => {
     const data = event.data || {};
     if (data.source !== "dnyanai-calendar-host") return;

@@ -66,17 +66,17 @@ Never expose `JWT_SECRET` to the browser. Generate the token server-side.
 <button id="open-calendar">My calendar</button>
 
 <div id="calendar-modal" hidden>
-  <button id="close-calendar">Close</button>
   <div id="clinic-calendar"></div>
 </div>
 
 <script src="https://<calendar-service-host>/embed/widget.js" data-auto="false"></script>
 <script>
   const modal = document.getElementById("calendar-modal");
+  const mount = document.getElementById("clinic-calendar");
 
   document.getElementById("open-calendar").addEventListener("click", async () => {
     const { token } = await fetch("/api/calendar-token").then((r) => r.json());
-    window.ClinicCalendar.mount("clinic-calendar", {
+    window.ClinicCalendar.mount(mount, {
       token,
       view: "week",
       height: 720,
@@ -85,8 +85,9 @@ Never expose `JWT_SECRET` to the browser. Generate the token server-side.
     modal.hidden = false;
   });
 
-  document.getElementById("close-calendar").addEventListener("click", () => {
-    window.ClinicCalendar.close();
+  // In embed mode the calendar shows its own ✕. Clicking it removes the
+  // iframe and fires this event, so the host only has to hide its modal.
+  mount.addEventListener("clinic-calendar:close", () => {
     modal.hidden = true;
   });
 </script>
@@ -95,6 +96,12 @@ Never expose `JWT_SECRET` to the browser. Generate the token server-side.
 `data-auto="false"` stops the widget mounting before a token exists. The token
 is sent to the iframe with a targeted `postMessage` — it never appears in the
 URL, browser history or server logs.
+
+The calendar renders its own **✕** in the top-right when embedded. It removes
+the iframe and fires `clinic-calendar:close`; the host just hides its overlay.
+A host that prefers its own close button can still call
+`window.ClinicCalendar.close()`, but must also hide its modal (the calendar
+cannot touch the host page).
 
 ## Step 4 — User mapping in Neon
 
@@ -115,8 +122,9 @@ window.ClinicCalendar.setToken(newJwt);
 window.ClinicCalendar.close();
 ```
 
-Events bubble on the mount element, e.g. `clinic-calendar:appointmentBooked`,
-`clinic-calendar:appointmentChanged`, `clinic-calendar:error`.
+Events bubble on the mount element: `clinic-calendar:appointmentBooked`,
+`clinic-calendar:appointmentChanged`, `clinic-calendar:error` and
+`clinic-calendar:close` (in-popup ✕ clicked).
 
 ## Quick test checklist
 

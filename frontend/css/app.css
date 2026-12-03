@@ -1417,6 +1417,12 @@ details[open] > summary { margin-bottom: 4px; color: var(--text); }
 .embed-mode .brand-text span { display: none; }
 .embed-mode .topbar { height: 56px; }
 
+/* In-popup close (✕). Hidden on the standalone page; shown only when the
+   calendar is embedded, where it asks the host to dismiss the modal. */
+.embed-close { display: none; margin-left: 2px; }
+.embed-mode .embed-close { display: grid; }
+.embed-close:hover { background: var(--bg-hover); color: var(--text-strong); }
+
 /* ---------------- Popover ---------------- */
 
 .popover {

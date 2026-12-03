@@ -23,12 +23,17 @@
  *   clinic-calendar:appointmentBooked
  *   clinic-calendar:appointmentChanged
  *   clinic-calendar:error
+ *   clinic-calendar:close      (the in-popup ✕ was clicked)
  *
  * Imperative API:
  *   window.ClinicCalendar.navigate("2026-12-02", "day")
  *   window.ClinicCalendar.refresh()
  *   window.ClinicCalendar.setToken(newJwt)
  *   window.ClinicCalendar.close()
+ *
+ * The calendar renders its own ✕ when embedded. Clicking it removes the
+ * iframe and fires `clinic-calendar:close`, so the host can hide its modal.
+ * Hosts that prefer their own close button can keep using `.close()`.
  */
 (function () {
   "use strict";
@@ -164,6 +169,10 @@
       element.dispatchEvent(custom);
 
       if (typeof options.onEvent === "function") options.onEvent(data);
+
+      // In-popup ✕: the calendar asked to be dismissed. Remove the frame so
+      // it disappears even if the host only listens for the event.
+      if (data.type === "close") instance.close();
     });
 
     return instance;
