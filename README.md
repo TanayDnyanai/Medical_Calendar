@@ -1,3 +1,13 @@
+---
+title: DnyanAI Clinic Calendar
+emoji: "📅"
+colorFrom: blue
+colorTo: green
+sdk: docker
+app_port: 7860
+pinned: false
+---
+
 # DnyanAI Clinic Calendar — standalone service
 
 A self-contained, JWT-authenticated clinic calendar service designed to be
@@ -214,5 +224,11 @@ Build and run with Docker:
 
 ```bash
 docker build -t dnyanai-calendar .
-docker run -p 8100:8100 --env-file .env dnyanai-calendar
+docker run -p 7860:7860 --env-file .env dnyanai-calendar
 ```
+
+The Dockerfile listens on **7860** to match the Hugging Face Space config
+(`app_port: 7860` in the README frontmatter). If you change one, change both.
+On Hugging Face, add the environment variables as Space **secrets/variables**
+rather than committing an `.env` file.
+

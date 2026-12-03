@@ -12,6 +12,6 @@ COPY frontend ./frontend
 
 ENV PYTHONUNBUFFERED=1
 
-EXPOSE 8100
+EXPOSE 7860
 
-CMD ["uvicorn", "backend.app:app", "--host", "0.0.0.0", "--port", "8100"]
+CMD ["uvicorn", "backend.app:app", "--host", "0.0.0.0", "--port", "7860"]
